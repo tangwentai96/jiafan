@@ -515,9 +515,11 @@ export default function DinnerApp() {
       const imageUrl = await QRCode.toDataURL(payload, {
         // Keep the code visually plain: a centre logo can obscure too many modules
         // when one phone scans another phone's screen.
-        width: 960,
-        margin: 4,
-        errorCorrectionLevel: "H",
+        // A moderately sized code with generous white space is easier to scan
+        // both from another phone's screen and from a shared image file.
+        width: 720,
+        margin: 10,
+        errorCorrectionLevel: "Q",
         color: { dark: "#000000", light: "#ffffff" },
       });
       setQrModal({ title, subtitle, imageUrl, filename });
@@ -783,8 +785,24 @@ export default function DinnerApp() {
           {
             preferredCamera: "environment",
             returnDetailedScanResult: true,
-            highlightScanRegion: true,
-            highlightCodeOutline: true,
+            // The library defaults to a small centre square. Use the whole
+            // camera frame so a nearby phone screen does not get cropped out.
+            calculateScanRegion: (video) => {
+              const width = video.videoWidth || 1280;
+              const height = video.videoHeight || 720;
+              const scale = Math.min(1, 960 / Math.max(width, height));
+              return {
+                x: 0,
+                y: 0,
+                width,
+                height,
+                downScaledWidth: Math.round(width * scale),
+                downScaledHeight: Math.round(height * scale),
+              };
+            },
+            maxScansPerSecond: 8,
+            highlightScanRegion: false,
+            highlightCodeOutline: false,
           },
         );
         try {
@@ -805,7 +823,23 @@ export default function DinnerApp() {
     if (!file) return;
     try {
       const { default: QrScanner } = await import("qr-scanner");
-      const result = await QrScanner.scanImage(file, { returnDetailedScanResult: true });
+      const scanOptions = {
+        // Scan the complete image at its own resolution; received screenshots
+        // often place the code outside the library's usual centre crop.
+        scanRegion: null,
+        alsoTryWithoutScanRegion: true,
+        returnDetailedScanResult: true as const,
+      };
+      let result;
+      try {
+        result = await QrScanner.scanImage(file, scanOptions);
+      } catch {
+        // Some Android WebViews expose a BarcodeDetector that is less reliable
+        // for dense screen captures. Retry once with qr-scanner's worker.
+        const scannerWithWorkerFallback = QrScanner as unknown as { _disableBarcodeDetector: boolean };
+        scannerWithWorkerFallback._disableBarcodeDetector = true;
+        result = await QrScanner.scanImage(file, scanOptions);
+      }
       handleQrText(typeof result === "string" ? result : result.data);
       setScannerOpen(false);
     } catch {
