@@ -786,6 +786,7 @@ textarea:focus-visible {
 .member-card label span { color: rgba(255, 255, 255, 0.58); display: block; font-size: 11px; margin-bottom: 4px; }
 .member-card input { background: transparent; border: 0; color: white; font-size: 18px; font-weight: 800; outline: 0; padding: 0; width: 100%; }
 .member-avatar { align-items: center; background: var(--tomato); border-radius: 50%; display: flex; font-family: STKaiti, KaiTi, serif; font-size: 22px; height: 48px; justify-content: center; width: 48px; }
+.library-edit-banner { background: var(--tomato-soft); border: 1px solid rgba(199, 85, 61, 0.18); border-radius: 14px; color: var(--tomato-dark); font-size: 12px; line-height: 1.55; margin: 16px 0 4px; padding: 11px 13px; }
 
 .compact-heading { margin-top: 26px; }
 

@@ -36,8 +36,12 @@ export type MealRound = {
   title: string;
   date: string;
   status: "choosing" | "confirmed";
+  /** Device that created this round and is allowed to make the final call. */
+  collectorDeviceId?: string;
   localDishIds: string[];
   submissions: OrderSubmission[];
+  /** Set after the collector has manually adjusted the suggested menu. */
+  menuEdited?: boolean;
   finalDishIds: string[];
   note: string;
   updatedAt: string;
@@ -306,11 +310,12 @@ export function createId(prefix: string) {
 export function createInitialState(): AppState {
   const now = new Date().toISOString();
   const today = now.slice(0, 10);
+  const deviceId = makeId("device");
   return {
     schemaVersion: 1,
     householdId: makeId("home"),
     householdName: "咱家",
-    deviceId: makeId("device"),
+    deviceId,
     memberName: "我",
     dishes: seedDishes.map((dish) => ({ ...dish })),
     currentRound: {
@@ -318,8 +323,10 @@ export function createInitialState(): AppState {
       title: "今天晚餐",
       date: today,
       status: "choosing",
+      collectorDeviceId: deviceId,
       localDishIds: [],
       submissions: [],
+      menuEdited: false,
       finalDishIds: [],
       note: "",
       updatedAt: now,
@@ -333,4 +340,3 @@ export function createInitialState(): AppState {
 export function activeDishes(state: AppState) {
   return state.dishes.filter((dish) => !dish.deletedAt);
 }
-

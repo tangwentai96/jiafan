@@ -68,6 +68,7 @@ type InvitePayload = {
   version: 1;
   householdId: string;
   householdName: string;
+  collectorDeviceId?: string;
   libraryRevision: number;
   round: {
     id: string;
@@ -278,6 +279,7 @@ export default function DinnerApp() {
   const [scannerError, setScannerError] = useState("");
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
   const [installHelpOpen, setInstallHelpOpen] = useState(false);
+  const [editingFinalMenu, setEditingFinalMenu] = useState(false);
   const [deferredInstall, setDeferredInstall] = useState<Event | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -310,6 +312,19 @@ export default function DinnerApp() {
       (a, b) => b.members.length - a.members.length || a.dish.name.localeCompare(b.dish.name),
     );
   }, [dishes, state.currentRound.localDishIds, state.currentRound.submissions, state.memberName]);
+
+  const suggestedDishIds = useMemo(() => voteRows.map((row) => row.dish.id), [voteRows]);
+  const editableFinalDishIds = useMemo(
+    () => (state.currentRound.menuEdited ? state.currentRound.finalDishIds : suggestedDishIds),
+    [state.currentRound.finalDishIds, state.currentRound.menuEdited, suggestedDishIds],
+  );
+  const editableFinalDishes = useMemo(
+    () => editableFinalDishIds.map((id) => dishes.find((dish) => dish.id === id)).filter(Boolean) as Dish[],
+    [dishes, editableFinalDishIds],
+  );
+  const isCollector =
+    !state.currentRound.collectorDeviceId || state.currentRound.collectorDeviceId === state.deviceId;
+  const isEditingFinalMenu = editingFinalMenu && isCollector && state.currentRound.status === "choosing";
 
   const finalDishes = useMemo(
     () => dishes.filter((dish) => state.currentRound.finalDishIds.includes(dish.id)),
@@ -529,11 +544,19 @@ export default function DinnerApp() {
   }, []);
 
   const showInviteQr = () => {
+    if (state.currentRound.collectorDeviceId !== state.deviceId) {
+      updateState((current) =>
+        bumpState(current, {
+          currentRound: { ...current.currentRound, collectorDeviceId: current.deviceId },
+        }),
+      );
+    }
     const payload: InvitePayload = {
       type: "jiafan-invite",
       version: 1,
       householdId: state.householdId,
       householdName: state.householdName,
+      collectorDeviceId: state.deviceId,
       libraryRevision: state.revision,
       round: {
         id: state.currentRound.id,
@@ -671,8 +694,10 @@ export default function DinnerApp() {
               title: payload.round.title,
               date: payload.round.date,
               status: "choosing",
+              collectorDeviceId: payload.collectorDeviceId,
               localDishIds: [],
               submissions: [],
+              menuEdited: false,
               finalDishIds: [],
               note: "",
               updatedAt: now,
@@ -705,6 +730,7 @@ export default function DinnerApp() {
           return bumpState(current, {
             currentRound: {
               ...current.currentRound,
+              collectorDeviceId: current.currentRound.collectorDeviceId ?? current.deviceId,
               submissions,
               updatedAt: new Date().toISOString(),
             },
@@ -977,8 +1003,12 @@ export default function DinnerApp() {
   };
 
   const confirmMenu = () => {
-    if (!voteRows.length) {
-      setToast("还没有收到点菜结果");
+    if (!isCollector) {
+      setToast("请由主手机确认最终菜单");
+      return;
+    }
+    if (!editableFinalDishIds.length) {
+      setToast("最终菜单至少保留一道菜");
       return;
     }
     updateState((current) =>
@@ -986,7 +1016,8 @@ export default function DinnerApp() {
         currentRound: {
           ...current.currentRound,
           status: "confirmed",
-          finalDishIds: voteRows.map((row) => row.dish.id),
+          menuEdited: true,
+          finalDishIds: editableFinalDishIds,
           updatedAt: new Date().toISOString(),
         },
       }),
@@ -995,14 +1026,19 @@ export default function DinnerApp() {
   };
 
   const toggleFinalDish = (dishId: string) => {
+    if (!isCollector) return;
     updateState((current) => {
-      const hasDish = current.currentRound.finalDishIds.includes(dishId);
+      const baseIds = current.currentRound.menuEdited
+        ? current.currentRound.finalDishIds
+        : suggestedDishIds;
+      const hasDish = baseIds.includes(dishId);
       return bumpState(current, {
         currentRound: {
           ...current.currentRound,
+          menuEdited: true,
           finalDishIds: hasDish
-            ? current.currentRound.finalDishIds.filter((id) => id !== dishId)
-            : [...current.currentRound.finalDishIds, dishId],
+            ? baseIds.filter((id) => id !== dishId)
+            : [...baseIds, dishId],
           updatedAt: new Date().toISOString(),
         },
       });
@@ -1020,8 +1056,10 @@ export default function DinnerApp() {
           title: "今天晚餐",
           date: now.slice(0, 10),
           status: "choosing",
+          collectorDeviceId: current.deviceId,
           localDishIds: [],
           submissions: [],
+          menuEdited: false,
           finalDishIds: [],
           note: "",
           updatedAt: now,
@@ -1148,18 +1186,20 @@ export default function DinnerApp() {
                 <b>{chosenDishes.length}</b>
               </button>
 
-              <div className="home-actions">
-                <button className="soft-action" onClick={showInviteQr}>
-                  <span aria-hidden="true">⌁</span>
-                  <strong>邀请家人</strong>
-                  <small>扫码加入这轮点餐</small>
-                </button>
-                <button className="soft-action" onClick={() => setScannerOpen(true)}>
-                  <span aria-hidden="true">▦</span>
-                  <strong>扫码收单</strong>
-                  <small>面对面汇总想吃的菜</small>
-                </button>
-              </div>
+              {isCollector && (
+                <div className="home-actions">
+                  <button className="soft-action" onClick={showInviteQr}>
+                    <span aria-hidden="true">⌁</span>
+                    <strong>邀请家人</strong>
+                    <small>扫码加入这轮点餐</small>
+                  </button>
+                  <button className="soft-action" onClick={() => setScannerOpen(true)}>
+                    <span aria-hidden="true">▦</span>
+                    <strong>扫码收单</strong>
+                    <small>面对面汇总想吃的菜</small>
+                  </button>
+                </div>
+              )}
             </section>
           )}
 
@@ -1168,12 +1208,28 @@ export default function DinnerApp() {
               <div className="page-title-row">
                 <div>
                   <span className="section-kicker">{dishes.length} 道家常味</span>
-                  <h1>家庭菜库</h1>
+                  <h1>{isEditingFinalMenu ? "加入待确认菜单" : "家庭菜库"}</h1>
                 </div>
-                <button className="round-add" onClick={openNewDish} aria-label="新增菜品">
-                  +
-                </button>
+                {isEditingFinalMenu ? (
+                  <button
+                    className="subtle-button"
+                    onClick={() => {
+                      setEditingFinalMenu(false);
+                      setView("menu");
+                    }}
+                  >
+                    完成调整
+                  </button>
+                ) : (
+                  <button className="round-add" onClick={openNewDish} aria-label="新增菜品">
+                    +
+                  </button>
+                )}
               </div>
+
+              {isEditingFinalMenu && (
+                <div className="library-edit-banner">点“＋”加入待确认菜单；已加入的菜可以再点一次移除。</div>
+              )}
 
               <label className="search-box">
                 <span aria-hidden="true">⌕</span>
@@ -1206,7 +1262,9 @@ export default function DinnerApp() {
               {filteredDishes.length ? (
                 <div className="library-grid">
                   {filteredDishes.map((dish) => {
-                    const chosen = state.currentRound.localDishIds.includes(dish.id);
+                    const chosen = isEditingFinalMenu
+                      ? editableFinalDishIds.includes(dish.id)
+                      : state.currentRound.localDishIds.includes(dish.id);
                     return (
                       <article className="dish-card" key={dish.id}>
                         <button className="dish-card-open" onClick={() => setSelectedDishId(dish.id)}>
@@ -1221,8 +1279,8 @@ export default function DinnerApp() {
                         </button>
                         <button
                           className={`select-dot ${chosen ? "select-dot--active" : ""}`}
-                          onClick={() => toggleDish(dish.id)}
-                          aria-label={chosen ? `取消点${dish.name}` : `点${dish.name}`}
+                          onClick={() => (isEditingFinalMenu ? toggleFinalDish(dish.id) : toggleDish(dish.id))}
+                          aria-label={chosen ? `移除${dish.name}` : `加入${dish.name}`}
                         >
                           {chosen ? "✓" : "+"}
                         </button>
@@ -1281,18 +1339,24 @@ export default function DinnerApp() {
                     <button className="secondary-button" onClick={showFinalMenuQr}>
                       出示最终菜单码
                     </button>
-                    <button
-                      className="ghost-button"
-                      onClick={() =>
-                        updateState((current) =>
-                          bumpState(current, {
-                            currentRound: { ...current.currentRound, status: "choosing" },
-                          }),
-                        )
-                      }
-                    >
-                      继续调整
-                    </button>
+                    {isCollector && (
+                      <button
+                        className="ghost-button"
+                        onClick={() =>
+                          updateState((current) =>
+                            bumpState(current, {
+                              currentRound: {
+                                ...current.currentRound,
+                                status: "choosing",
+                                menuEdited: true,
+                              },
+                            }),
+                          )
+                        }
+                      >
+                        继续调整
+                      </button>
+                    )}
                   </div>
                 </>
               ) : (
@@ -1359,60 +1423,99 @@ export default function DinnerApp() {
                     生成我的点菜单二维码
                   </button>
 
-                  <div className="divider-label"><span>主手机收单区</span></div>
+                  {isCollector ? (
+                    <>
+                      <div className="divider-label"><span>主手机收单区</span></div>
 
-                  <div className="collect-actions">
-                    <button onClick={showInviteQr}>
-                      <span aria-hidden="true">⌁</span>
-                      <strong>邀请点菜</strong>
-                      <small>先让家人扫描</small>
-                    </button>
-                    <button onClick={() => setScannerOpen(true)}>
-                      <span aria-hidden="true">▦</span>
-                      <strong>扫码收单</strong>
-                      <small>再收每个人的选择</small>
-                    </button>
-                  </div>
+                      <div className="collect-actions">
+                        <button onClick={showInviteQr}>
+                          <span aria-hidden="true">⌁</span>
+                          <strong>邀请点菜</strong>
+                          <small>先让家人扫描</small>
+                        </button>
+                        <button onClick={() => setScannerOpen(true)}>
+                          <span aria-hidden="true">▦</span>
+                          <strong>扫码收单</strong>
+                          <small>再收每个人的选择</small>
+                        </button>
+                      </div>
 
-                  <div className="section-heading compact-heading votes-heading">
-                    <div>
-                      <span className="section-kicker">全家投票</span>
-                      <h2>{voteRows.length ? `收到 ${state.currentRound.submissions.length} 份点菜单` : "等待家人点菜"}</h2>
-                    </div>
-                  </div>
+                      <div className="section-heading compact-heading votes-heading">
+                        <div>
+                          <span className="section-kicker">收单人最后调整</span>
+                          <h2>{editableFinalDishes.length ? `待确认 ${editableFinalDishes.length} 道菜` : "从菜库补一道菜"}</h2>
+                        </div>
+                        <button
+                          className="text-button"
+                          onClick={() => {
+                            setEditingFinalMenu(true);
+                            setView("library");
+                          }}
+                        >
+                          从菜库添加
+                        </button>
+                      </div>
 
-                  {voteRows.length ? (
-                    <div className="vote-list">
-                      {voteRows.map(({ dish, members }) => {
-                        const included =
-                          !state.currentRound.finalDishIds.length ||
-                          state.currentRound.finalDishIds.includes(dish.id);
-                        return (
-                          <button
-                            className={included ? "vote-row" : "vote-row vote-row--muted"}
-                            key={dish.id}
-                            onClick={() => toggleFinalDish(dish.id)}
-                          >
-                            <DishVisual dish={dish} compact />
-                            <span>
-                              <strong>{dish.name}</strong>
-                              <small>{members.join("、")}想吃</small>
-                            </span>
-                            <b>{members.length} 票</b>
-                          </button>
-                        );
-                      })}
-                    </div>
+                      {editableFinalDishes.length ? (
+                        <div className="vote-list menu-draft-list">
+                          {editableFinalDishes.map((dish) => (
+                            <button className="vote-row" key={dish.id} onClick={() => toggleFinalDish(dish.id)}>
+                              <DishVisual dish={dish} compact />
+                              <span>
+                                <strong>{dish.name}</strong>
+                                <small>{dish.category} · {dish.minutes} 分钟</small>
+                              </span>
+                              <b>移除</b>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="waiting-card">
+                          <span aria-hidden="true">＋</span>
+                          <p>收单人可以从菜库补菜；也可以在下方把大家点过的菜加回来。</p>
+                        </div>
+                      )}
+
+                      {voteRows.length ? (
+                        <>
+                          <div className="section-heading compact-heading votes-heading">
+                            <div>
+                              <span className="section-kicker">全家投票</span>
+                              <h2>收到 {state.currentRound.submissions.length} 份点菜单</h2>
+                            </div>
+                          </div>
+                          <div className="vote-list">
+                            {voteRows.map(({ dish, members }) => {
+                              const included = editableFinalDishIds.includes(dish.id);
+                              return (
+                                <button
+                                  className={included ? "vote-row" : "vote-row vote-row--muted"}
+                                  key={dish.id}
+                                  onClick={() => toggleFinalDish(dish.id)}
+                                >
+                                  <DishVisual dish={dish} compact />
+                                  <span>
+                                    <strong>{dish.name}</strong>
+                                    <small>{members.join("、")}想吃</small>
+                                  </span>
+                                  <b>{included ? "已加入" : "加回"}</b>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </>
+                      ) : null}
+
+                      <button className="primary-button full-button confirm-button" onClick={confirmMenu}>
+                        确认今晚菜单
+                      </button>
+                    </>
                   ) : (
-                    <div className="waiting-card">
+                    <div className="waiting-card collector-waiting-card">
                       <span aria-hidden="true">⌁</span>
-                      <p>让家人面对面出示点菜单二维码，主手机逐个扫描即可汇总。</p>
+                      <p>主手机正在收单和调整菜单；确认后会出示最终菜单二维码给大家扫码。</p>
                     </div>
                   )}
-
-                  <button className="primary-button full-button confirm-button" onClick={confirmMenu}>
-                    确认今晚菜单
-                  </button>
                 </>
               )}
             </section>
@@ -1548,7 +1651,10 @@ export default function DinnerApp() {
             <button
               key={target}
               className={view === target ? "nav-item nav-item--active" : "nav-item"}
-              onClick={() => setView(target)}
+              onClick={() => {
+                setEditingFinalMenu(false);
+                setView(target);
+              }}
               aria-current={view === target ? "page" : undefined}
             >
               <span aria-hidden="true">{icon}</span>
@@ -1571,10 +1677,18 @@ export default function DinnerApp() {
               <p>{selectedDish.tags.join(" · ")}</p>
             </div>
             <button
-              className={state.currentRound.localDishIds.includes(selectedDish.id) ? "recipe-add recipe-add--active" : "recipe-add"}
-              onClick={() => toggleDish(selectedDish.id)}
+              className={
+                (isEditingFinalMenu
+                  ? editableFinalDishIds.includes(selectedDish.id)
+                  : state.currentRound.localDishIds.includes(selectedDish.id))
+                  ? "recipe-add recipe-add--active"
+                  : "recipe-add"
+              }
+              onClick={() => (isEditingFinalMenu ? toggleFinalDish(selectedDish.id) : toggleDish(selectedDish.id))}
             >
-              {state.currentRound.localDishIds.includes(selectedDish.id) ? "已点 ✓" : "+ 点这道"}
+              {isEditingFinalMenu
+                ? editableFinalDishIds.includes(selectedDish.id) ? "已加入 ✓" : "+ 加入菜单"
+                : state.currentRound.localDishIds.includes(selectedDish.id) ? "已点 ✓" : "+ 点这道"}
             </button>
           </div>
           <div className="recipe-facts">
