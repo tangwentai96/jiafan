@@ -32,7 +32,7 @@ import {
   validateImportedState,
 } from "./local-store";
 
-type ViewName = "home" | "library" | "menu" | "sync";
+type ViewName = "home" | "library" | "menu" | "archive" | "sync";
 
 type DishDraft = {
   id?: string;
@@ -109,6 +109,18 @@ type DishPayload = {
 };
 
 type QrPayload = InvitePayload | OrderPayload | FinalMenuPayload | DishPayload;
+
+type ScannerZoom = {
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+};
+
+type ZoomableCameraTrack = MediaStreamTrack & {
+  getCapabilities?: () => { zoom?: { min?: number; max?: number; step?: number } };
+  getSettings?: () => { zoom?: number };
+};
 
 const blankDraft: DishDraft = {
   name: "",
@@ -277,6 +289,7 @@ export default function DinnerApp() {
   const [qrModal, setQrModal] = useState<QrModalState | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerError, setScannerError] = useState("");
+  const [scannerZoom, setScannerZoom] = useState<ScannerZoom | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
   const [installHelpOpen, setInstallHelpOpen] = useState(false);
   const [editingFinalMenu, setEditingFinalMenu] = useState(false);
@@ -530,10 +543,10 @@ export default function DinnerApp() {
       const imageUrl = await QRCode.toDataURL(payload, {
         // Keep the code visually plain: a centre logo can obscure too many modules
         // when one phone scans another phone's screen.
-        // A moderately sized code with generous white space is easier to scan
-        // both from another phone's screen and from a shared image file.
-        width: 720,
-        margin: 10,
+        // Make the code occupy about the middle of the shared image instead
+        // of filling it edge-to-edge, so it fits in another phone's scan box.
+        width: 1080,
+        margin: 20,
         errorCorrectionLevel: "Q",
         color: { dark: "#000000", light: "#ffffff" },
       });
@@ -794,11 +807,31 @@ export default function DinnerApp() {
     [state.currentRound.id, state.revision, updateState],
   );
 
+  const changeScannerZoom = async (direction: -1 | 1) => {
+    const stream = videoRef.current?.srcObject;
+    const track = stream instanceof MediaStream
+      ? stream.getVideoTracks()[0] as ZoomableCameraTrack | undefined
+      : undefined;
+    if (!track || !scannerZoom) return;
+    const target = Math.min(
+      scannerZoom.max,
+      Math.max(scannerZoom.min, scannerZoom.value + direction * scannerZoom.step),
+    );
+    if (target === scannerZoom.value) return;
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: target } as unknown as MediaTrackConstraintSet] });
+      setScannerZoom({ ...scannerZoom, value: target });
+    } catch {
+      setToast("这台手机的相机暂时不能调整焦距");
+    }
+  };
+
   useEffect(() => {
     if (!scannerOpen || !videoRef.current) return;
     let destroyed = false;
     let scanner: { start: () => Promise<void>; destroy: () => void } | null = null;
     setScannerError("");
+    setScannerZoom(null);
     void import("qr-scanner")
       .then(async ({ default: QrScanner }) => {
         if (destroyed || !videoRef.current) return;
@@ -833,6 +866,22 @@ export default function DinnerApp() {
         );
         try {
           await scanner.start();
+          const stream = videoRef.current?.srcObject;
+          const track = stream instanceof MediaStream
+            ? stream.getVideoTracks()[0] as ZoomableCameraTrack | undefined
+            : undefined;
+          const zoom = (track as unknown as {
+            getCapabilities?: () => { zoom?: { min?: number; max?: number; step?: number } };
+          } | undefined)?.getCapabilities?.().zoom;
+          if (track && zoom && typeof zoom.min === "number" && typeof zoom.max === "number") {
+            const settingsZoom = track.getSettings?.().zoom;
+            setScannerZoom({
+              min: zoom.min,
+              max: zoom.max,
+              step: zoom.step && zoom.step > 0 ? zoom.step : 0.2,
+              value: typeof settingsZoom === "number" ? settingsZoom : zoom.min,
+            });
+          }
         } catch {
           setScannerError("无法打开相机，可以上传二维码截图识别");
         }
@@ -1043,6 +1092,51 @@ export default function DinnerApp() {
         },
       });
     });
+  };
+
+  const reuseArchivedMenu = (round: AppState["history"][number]) => {
+    if (!window.confirm(`再点“${round.title}”的菜单？会带入当时确认的菜，方便再调整。`)) return;
+    const now = new Date().toISOString();
+    updateState((current) => {
+      const usableDishIds = round.finalDishIds.filter((id) =>
+        current.dishes.some((dish) => dish.id === id && !dish.deletedAt),
+      );
+      const currentHasContent =
+        current.currentRound.localDishIds.length > 0 ||
+        current.currentRound.submissions.length > 0 ||
+        current.currentRound.status === "confirmed";
+      return bumpState(current, {
+        history: currentHasContent
+          ? [current.currentRound, ...current.history].slice(0, 20)
+          : current.history,
+        currentRound: {
+          id: createId("meal"),
+          title: `再点：${round.title}`,
+          date: now.slice(0, 10),
+          status: "choosing",
+          collectorDeviceId: current.deviceId,
+          localDishIds: usableDishIds,
+          submissions: [],
+          menuEdited: false,
+          finalDishIds: [],
+          note: round.note,
+          updatedAt: now,
+        },
+      });
+    });
+    setEditingFinalMenu(false);
+    setView("menu");
+    setToast("已带入这份菜单，可以直接调整或邀请家人再点");
+  };
+
+  const clearArchivedMenu = (round: AppState["history"][number]) => {
+    if (!window.confirm(`清除“${round.title}”这条归档记录？菜库和菜谱不会受影响。`)) return;
+    updateState((current) =>
+      bumpState(current, {
+        history: current.history.filter((item) => item.id !== round.id),
+      }),
+    );
+    setToast("归档记录已清除");
   };
 
   const startNewRound = () => {
@@ -1521,6 +1615,46 @@ export default function DinnerApp() {
             </section>
           )}
 
+          {view === "archive" && (
+            <section className="view-panel archive-view" aria-label="菜单归档">
+              <div className="page-title-row">
+                <div>
+                  <span className="section-kicker">已经确认过的菜单</span>
+                  <h1>菜单归档</h1>
+                </div>
+                <span className="archive-count">{state.history.length} 份</span>
+              </div>
+
+              {state.history.length ? (
+                <div className="archive-list">
+                  {state.history.map((round) => {
+                    const archivedDishes = round.finalDishIds
+                      .map((id) => dishes.find((dish) => dish.id === id))
+                      .filter(Boolean) as Dish[];
+                    return (
+                      <article className="archive-card" key={round.id}>
+                        <span className="section-kicker">{formatDay(round.date)} · {round.status === "confirmed" ? "已确认" : "点餐草稿"}</span>
+                        <h2>{round.title}</h2>
+                        <p>
+                          {archivedDishes.length
+                            ? archivedDishes.map((dish) => `${dish.emoji} ${dish.name}`).join(" · ")
+                            : "菜库中对应的菜已被移除"}
+                        </p>
+                        {round.note && <small>备注：{round.note}</small>}
+                        <div className="archive-actions">
+                          <button className="secondary-button" onClick={() => reuseArchivedMenu(round)}>再次点这桌</button>
+                          <button className="ghost-button" onClick={() => clearArchivedMenu(round)}>清除记录</button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <EmptyState emoji="📚" title="还没有归档菜单" text="确认菜单后，点“新一轮”就会自动归档到这里。" />
+              )}
+            </section>
+          )}
+
           {view === "sync" && (
             <section className="view-panel sync-view" aria-label="同步与备份">
               <div className="page-title-row">
@@ -1646,6 +1780,7 @@ export default function DinnerApp() {
             ["home", "⌂", "今天吃啥"],
             ["library", "菜", "家庭菜库"],
             ["menu", "单", "今日菜单"],
+            ["archive", "档", "菜单归档"],
             ["sync", "▦", "同步备份"],
           ] as Array<[ViewName, string, string]>).map(([target, icon, label]) => (
             <button
@@ -1775,8 +1910,16 @@ export default function DinnerApp() {
           <div className="camera-wrap">
             <video ref={videoRef} muted playsInline />
             <span className="scan-corner scan-corner--one" /><span className="scan-corner scan-corner--two" /><span className="scan-corner scan-corner--three" /><span className="scan-corner scan-corner--four" />
+            <span className="scan-status">自动识别中</span>
             {scannerError && <div className="camera-error"><span>📷</span><p>{scannerError}</p></div>}
           </div>
+          {scannerZoom && (
+            <div className="scanner-zoom" aria-label="相机缩放">
+              <button onClick={() => void changeScannerZoom(-1)} disabled={scannerZoom.value <= scannerZoom.min}>−</button>
+              <span>镜头缩放 {scannerZoom.value.toFixed(1)}×</span>
+              <button onClick={() => void changeScannerZoom(1)} disabled={scannerZoom.value >= scannerZoom.max}>＋</button>
+            </div>
+          )}
           <button className="secondary-button full-button" onClick={() => qrImageInputRef.current?.click()}>从相册选择二维码截图</button>
           <input ref={qrImageInputRef} className="visually-hidden" type="file" accept="image/*" onChange={(event) => void scanQrImage(event)} />
         </Sheet>
