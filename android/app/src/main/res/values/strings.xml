@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">咱家开饭</string>
+    <string name="title_activity_main">咱家开饭</string>
+    <string name="package_name">com.jiafan.offline</string>
+    <string name="custom_url_scheme">com.jiafan.offline</string>
+</resources>

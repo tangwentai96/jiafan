@@ -2,6 +2,7 @@
 
 import JSZip from "jszip";
 import QRCode from "qrcode";
+import { Capacitor } from "@capacitor/core";
 import {
   type ChangeEvent,
   type FormEvent,
@@ -130,6 +131,37 @@ function cloneState<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      resolve(result.includes(",") ? result.split(",")[1] : result);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function shareNativeBlob(blob: Blob, filename: string, title: string, text: string) {
+  const [{ Directory, Filesystem }, { Share }] = await Promise.all([
+    import("@capacitor/filesystem"),
+    import("@capacitor/share"),
+  ]);
+  const saved = await Filesystem.writeFile({
+    path: filename,
+    data: await blobToBase64(blob),
+    directory: Directory.Cache,
+    recursive: true,
+  });
+  await Share.share({
+    title,
+    text,
+    files: [saved.uri],
+    dialogTitle: "发送给家人",
+  });
+}
+
 function bumpState(state: AppState, change: Partial<AppState>): AppState {
   return {
     ...state,
@@ -231,6 +263,7 @@ function EmptyState({ emoji, title, text }: { emoji: string; title: string; text
 }
 
 export default function DinnerApp() {
+  const isNativeApp = Capacitor.isNativePlatform();
   const [state, setState] = useState<AppState>(() => createInitialState());
   const [ready, setReady] = useState(false);
   const [view, setView] = useState<ViewName>("home");
@@ -323,7 +356,7 @@ export default function DinnerApp() {
   }, [toast]);
 
   useEffect(() => {
-    if ("serviceWorker" in navigator) {
+    if (!isNativeApp && "serviceWorker" in navigator) {
       void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     }
     const handler = (event: Event) => {
@@ -332,7 +365,7 @@ export default function DinnerApp() {
     };
     window.addEventListener("beforeinstallprompt", handler);
     return () => window.removeEventListener("beforeinstallprompt", handler);
-  }, []);
+  }, [isNativeApp]);
 
   const pickRecommendations = useCallback(() => {
     if (!dishes.length) return;
@@ -806,7 +839,14 @@ export default function DinnerApp() {
       share?: (data: ShareData) => Promise<void>;
     };
     try {
-      if (shareNavigator.share && shareNavigator.canShare?.({ files: [file] })) {
+      if (isNativeApp) {
+        await shareNativeBlob(
+          blob,
+          filename,
+          `${state.householdName}菜库`,
+          "用“咱家开饭”的导入功能打开这个菜库同步包",
+        );
+      } else if (shareNavigator.share && shareNavigator.canShare?.({ files: [file] })) {
         await shareNavigator.share({
           title: `${state.householdName}菜库`,
           text: "用“咱家开饭”的导入功能打开这个菜库同步包",
@@ -823,6 +863,28 @@ export default function DinnerApp() {
       setToast("同步文件已经准备好");
     } catch (error) {
       if ((error as Error).name !== "AbortError") setToast("导出失败，请再试一次");
+    }
+  };
+
+  const saveQrImage = async () => {
+    if (!qrModal) return;
+    if (!isNativeApp) {
+      const link = document.createElement("a");
+      link.href = qrModal.imageUrl;
+      link.download = qrModal.filename;
+      link.click();
+      return;
+    }
+    try {
+      const response = await fetch(qrModal.imageUrl);
+      await shareNativeBlob(
+        await response.blob(),
+        qrModal.filename,
+        qrModal.title,
+        qrModal.subtitle,
+      );
+    } catch {
+      setToast("二维码发送失败，请让家人直接扫描屏幕");
     }
   };
 
@@ -1392,15 +1454,25 @@ export default function DinnerApp() {
                   <span>03</span>
                   <div><strong>把应用给家人</strong><small>分享的只是程序，不含你的数据</small></div>
                 </div>
-                <div className="install-card">
-                  <div className="mini-phone" aria-hidden="true"><span>饭</span></div>
-                  <div><strong>添加到手机桌面</strong><small>安装后像普通 App 一样打开，也能离线使用。</small></div>
-                  <button onClick={() => void installApp()}>添加</button>
-                </div>
-                <button className="share-link-button" onClick={showInstallQr}>
-                  <span aria-hidden="true">▦</span>
-                  生成应用安装二维码
-                </button>
+                {isNativeApp ? (
+                  <div className="install-card">
+                    <div className="mini-phone" aria-hidden="true"><span>饭</span></div>
+                    <div><strong>这是独立安卓安装版</strong><small>应用可以完全离线运行；把电脑上的 APK 文件发送给家人即可安装。</small></div>
+                    <span className="native-badge">APK</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="install-card">
+                      <div className="mini-phone" aria-hidden="true"><span>饭</span></div>
+                      <div><strong>添加到手机桌面</strong><small>安装后像普通 App 一样打开，也能离线使用。</small></div>
+                      <button onClick={() => void installApp()}>添加</button>
+                    </div>
+                    <button className="share-link-button" onClick={showInstallQr}>
+                      <span aria-hidden="true">▦</span>
+                      生成应用安装二维码
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="device-card">
@@ -1544,7 +1616,7 @@ export default function DinnerApp() {
             <span className="qr-center">饭</span>
           </div>
           <p className="qr-tip">提高手机亮度，二维码距离镜头约 20 厘米</p>
-          <a className="secondary-button qr-download" href={qrModal.imageUrl} download={qrModal.filename}>保存二维码图片</a>
+          <button className="secondary-button qr-download" onClick={() => void saveQrImage()}>{isNativeApp ? "发送二维码图片" : "保存二维码图片"}</button>
         </Sheet>
       )}
 
