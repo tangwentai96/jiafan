@@ -513,10 +513,12 @@ export default function DinnerApp() {
   const showQr = useCallback(async (title: string, subtitle: string, payload: string, filename: string) => {
     try {
       const imageUrl = await QRCode.toDataURL(payload, {
-        width: 640,
-        margin: 2,
-        errorCorrectionLevel: "M",
-        color: { dark: "#292520", light: "#fffdf7" },
+        // Keep the code visually plain: a centre logo can obscure too many modules
+        // when one phone scans another phone's screen.
+        width: 960,
+        margin: 4,
+        errorCorrectionLevel: "H",
+        color: { dark: "#000000", light: "#ffffff" },
       });
       setQrModal({ title, subtitle, imageUrl, filename });
     } catch {
@@ -1613,9 +1615,8 @@ export default function DinnerApp() {
           <div className="qr-frame">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={qrModal.imageUrl} alt={`${qrModal.title}二维码`} />
-            <span className="qr-center">饭</span>
           </div>
-          <p className="qr-tip">提高手机亮度，二维码距离镜头约 20 厘米</p>
+          <p className="qr-tip">提高手机亮度，完整露出二维码，距离镜头约 20 厘米</p>
           <button className="secondary-button qr-download" onClick={() => void saveQrImage()}>{isNativeApp ? "发送二维码图片" : "保存二维码图片"}</button>
         </Sheet>
       )}
