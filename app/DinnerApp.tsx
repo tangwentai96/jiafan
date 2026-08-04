@@ -1,0 +1,1595 @@
+"use client";
+
+import JSZip from "jszip";
+import QRCode from "qrcode";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  activeDishes,
+  categories,
+  createId,
+  createInitialState,
+  type AppState,
+  type Category,
+  type Dish,
+  type OrderSubmission,
+  type SyncReport,
+} from "./data";
+import {
+  loadLocalState,
+  loadPreviousState,
+  mergeStates,
+  saveLocalState,
+  savePreviousState,
+  validateImportedState,
+} from "./local-store";
+
+type ViewName = "home" | "library" | "menu" | "sync";
+
+type DishDraft = {
+  id?: string;
+  name: string;
+  category: Exclude<Category, "全部">;
+  emoji: string;
+  accent: string;
+  photo?: string;
+  minutes: string;
+  difficulty: Dish["difficulty"];
+  tags: string;
+  ingredients: string;
+  steps: string;
+  note: string;
+};
+
+type QrModalState = {
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  filename: string;
+};
+
+type PendingImport = {
+  incoming: AppState;
+  merged: AppState;
+  report: SyncReport;
+  filename: string;
+};
+
+type InvitePayload = {
+  type: "jiafan-invite";
+  version: 1;
+  householdId: string;
+  householdName: string;
+  libraryRevision: number;
+  round: {
+    id: string;
+    title: string;
+    date: string;
+  };
+};
+
+type OrderPayload = {
+  type: "jiafan-order";
+  version: 1;
+  householdId: string;
+  householdName: string;
+  roundId: string;
+  roundTitle: string;
+  libraryRevision: number;
+  submission: OrderSubmission;
+  dishes: Array<{ id: string; name: string }>;
+};
+
+type FinalMenuPayload = {
+  type: "jiafan-final";
+  version: 1;
+  householdId: string;
+  householdName: string;
+  roundId: string;
+  roundTitle: string;
+  finalDishIds: string[];
+  dishes: Array<Pick<Dish, "id" | "name" | "category" | "emoji" | "accent">>;
+  updatedAt: string;
+};
+
+type DishPayload = {
+  type: "jiafan-dish";
+  version: 1;
+  householdName: string;
+  dish: Dish;
+};
+
+type QrPayload = InvitePayload | OrderPayload | FinalMenuPayload | DishPayload;
+
+const blankDraft: DishDraft = {
+  name: "",
+  category: "肉菜",
+  emoji: "🍳",
+  accent: "#c7553d",
+  minutes: "25",
+  difficulty: "家常",
+  tags: "家常, 下饭",
+  ingredients: "",
+  steps: "",
+  note: "",
+};
+
+function formatDay(date: string) {
+  const value = new Date(`${date}T12:00:00`);
+  return `${value.getMonth() + 1}月${value.getDate()}日`;
+}
+
+function cloneState<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function bumpState(state: AppState, change: Partial<AppState>): AppState {
+  return {
+    ...state,
+    ...change,
+    revision: state.revision + 1,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function compressPhoto(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const url = URL.createObjectURL(file);
+    image.onload = () => {
+      const maxEdge = 1200;
+      const ratio = Math.min(1, maxEdge / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * ratio));
+      canvas.height = Math.max(1, Math.round(image.height * ratio));
+      const context = canvas.getContext("2d");
+      if (!context) {
+        URL.revokeObjectURL(url);
+        reject(new Error("无法处理图片"));
+        return;
+      }
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", 0.78));
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("图片读取失败"));
+    };
+    image.src = url;
+  });
+}
+
+function DishVisual({ dish, compact = false }: { dish: Dish; compact?: boolean }) {
+  return (
+    <div
+      className={`dish-visual ${compact ? "dish-visual--compact" : ""}`}
+      style={{ "--dish-accent": dish.accent } as React.CSSProperties}
+    >
+      {dish.photo ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={dish.photo} alt={`${dish.name}成品`} />
+      ) : (
+        <>
+          <span className="dish-orbit" aria-hidden="true" />
+          <span className="dish-emoji" aria-hidden="true">
+            {dish.emoji}
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Sheet({
+  children,
+  onClose,
+  className = "",
+  label,
+}: {
+  children: React.ReactNode;
+  onClose: () => void;
+  className?: string;
+  label: string;
+}) {
+  return (
+    <div className="sheet-layer" role="presentation" onMouseDown={onClose}>
+      <section
+        className={`sheet ${className}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="sheet-handle" aria-hidden="true" />
+        <button className="sheet-close" onClick={onClose} aria-label="关闭">
+          ×
+        </button>
+        {children}
+      </section>
+    </div>
+  );
+}
+
+function EmptyState({ emoji, title, text }: { emoji: string; title: string; text: string }) {
+  return (
+    <div className="empty-state">
+      <span className="empty-emoji" aria-hidden="true">
+        {emoji}
+      </span>
+      <h3>{title}</h3>
+      <p>{text}</p>
+    </div>
+  );
+}
+
+export default function DinnerApp() {
+  const [state, setState] = useState<AppState>(() => createInitialState());
+  const [ready, setReady] = useState(false);
+  const [view, setView] = useState<ViewName>("home");
+  const [category, setCategory] = useState<Category>("全部");
+  const [query, setQuery] = useState("");
+  const [selectedDishId, setSelectedDishId] = useState<string | null>(null);
+  const [editor, setEditor] = useState<DishDraft | null>(null);
+  const [recommendationIds, setRecommendationIds] = useState<string[]>([]);
+  const [toast, setToast] = useState("");
+  const [qrModal, setQrModal] = useState<QrModalState | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState("");
+  const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
+  const [installHelpOpen, setInstallHelpOpen] = useState(false);
+  const [deferredInstall, setDeferredInstall] = useState<Event | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const qrImageInputRef = useRef<HTMLInputElement>(null);
+
+  const dishes = useMemo(() => activeDishes(state), [state]);
+  const selectedDish = useMemo(
+    () => dishes.find((dish) => dish.id === selectedDishId) ?? null,
+    [dishes, selectedDishId],
+  );
+  const chosenDishes = useMemo(
+    () => dishes.filter((dish) => state.currentRound.localDishIds.includes(dish.id)),
+    [dishes, state.currentRound.localDishIds],
+  );
+
+  const voteRows = useMemo(() => {
+    const votes = new Map<string, { dish: Dish; members: string[] }>();
+    const addVote = (dishId: string, member: string) => {
+      const dish = dishes.find((candidate) => candidate.id === dishId);
+      if (!dish) return;
+      const previous = votes.get(dishId) ?? { dish, members: [] };
+      if (!previous.members.includes(member)) previous.members.push(member);
+      votes.set(dishId, previous);
+    };
+    state.currentRound.localDishIds.forEach((id) => addVote(id, state.memberName || "我"));
+    state.currentRound.submissions.forEach((submission) =>
+      submission.dishIds.forEach((id) => addVote(id, submission.member)),
+    );
+    return Array.from(votes.values()).sort(
+      (a, b) => b.members.length - a.members.length || a.dish.name.localeCompare(b.dish.name),
+    );
+  }, [dishes, state.currentRound.localDishIds, state.currentRound.submissions, state.memberName]);
+
+  const finalDishes = useMemo(
+    () => dishes.filter((dish) => state.currentRound.finalDishIds.includes(dish.id)),
+    [dishes, state.currentRound.finalDishIds],
+  );
+
+  const filteredDishes = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return dishes.filter((dish) => {
+      const categoryMatch = category === "全部" || dish.category === category;
+      const queryMatch =
+        !needle ||
+        dish.name.toLowerCase().includes(needle) ||
+        dish.tags.some((tag) => tag.toLowerCase().includes(needle)) ||
+        dish.ingredients.some((ingredient) => ingredient.name.toLowerCase().includes(needle));
+      return categoryMatch && queryMatch;
+    });
+  }, [category, dishes, query]);
+
+  const recommendations = useMemo(() => {
+    const selected = recommendationIds
+      .map((id) => dishes.find((dish) => dish.id === id))
+      .filter(Boolean) as Dish[];
+    return selected.length ? selected : dishes.slice(0, 3);
+  }, [dishes, recommendationIds]);
+
+  useEffect(() => {
+    void loadLocalState().then((saved) => {
+      if (saved && saved.schemaVersion === 1) setState(saved);
+      setReady(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    const timer = window.setTimeout(() => void saveLocalState(state), 250);
+    return () => window.clearTimeout(timer);
+  }, [ready, state]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(""), 2600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    if ("serviceWorker" in navigator) {
+      void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    }
+    const handler = (event: Event) => {
+      event.preventDefault();
+      setDeferredInstall(event);
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    return () => window.removeEventListener("beforeinstallprompt", handler);
+  }, []);
+
+  const pickRecommendations = useCallback(() => {
+    if (!dishes.length) return;
+    const shuffled = [...dishes].sort(() => Math.random() - 0.5);
+    const picks: Dish[] = [];
+    const preferred = ["肉菜", "素菜", "汤羹"];
+    preferred.forEach((target) => {
+      const match = shuffled.find(
+        (dish) => dish.category === target && !picks.some((picked) => picked.id === dish.id),
+      );
+      if (match) picks.push(match);
+    });
+    shuffled.forEach((dish) => {
+      if (picks.length < 3 && !picks.some((picked) => picked.id === dish.id)) picks.push(dish);
+    });
+    setRecommendationIds(picks.map((dish) => dish.id));
+  }, [dishes]);
+
+  const updateState = useCallback((recipe: (current: AppState) => AppState) => {
+    setState((current) => recipe(current));
+  }, []);
+
+  const toggleDish = useCallback(
+    (dishId: string) => {
+      updateState((current) => {
+        const hasDish = current.currentRound.localDishIds.includes(dishId);
+        const now = new Date().toISOString();
+        return bumpState(current, {
+          currentRound: {
+            ...current.currentRound,
+            status: "choosing",
+            localDishIds: hasDish
+              ? current.currentRound.localDishIds.filter((id) => id !== dishId)
+              : [...current.currentRound.localDishIds, dishId],
+            updatedAt: now,
+          },
+        });
+      });
+    },
+    [updateState],
+  );
+
+  const openNewDish = () => setEditor({ ...blankDraft });
+
+  const openDishEditor = (dish: Dish) => {
+    setEditor({
+      id: dish.id,
+      name: dish.name,
+      category: dish.category,
+      emoji: dish.emoji,
+      accent: dish.accent,
+      photo: dish.photo,
+      minutes: String(dish.minutes),
+      difficulty: dish.difficulty,
+      tags: dish.tags.join(", "),
+      ingredients: dish.ingredients.map((item) => `${item.name}｜${item.amount}`).join("\n"),
+      steps: dish.steps.join("\n"),
+      note: dish.note,
+    });
+    setSelectedDishId(null);
+  };
+
+  const saveDish = (event: FormEvent) => {
+    event.preventDefault();
+    if (!editor || !editor.name.trim()) {
+      setToast("先给这道菜起个名字");
+      return;
+    }
+    const now = new Date().toISOString();
+    const ingredients = editor.ingredients
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, ...amount] = line.split(/[｜|]/);
+        return { name: name.trim(), amount: amount.join("｜").trim() || "适量" };
+      });
+    const steps = editor.steps
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const dish: Dish = {
+      id: editor.id ?? createId("dish"),
+      name: editor.name.trim(),
+      category: editor.category,
+      emoji: editor.emoji.trim() || "🍳",
+      accent: editor.accent,
+      photo: editor.photo,
+      minutes: Math.max(1, Number.parseInt(editor.minutes, 10) || 20),
+      difficulty: editor.difficulty,
+      tags: editor.tags
+        .split(/[,，]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+      ingredients,
+      steps,
+      note: editor.note.trim(),
+      updatedAt: now,
+    };
+    updateState((current) => {
+      const exists = current.dishes.some((candidate) => candidate.id === dish.id);
+      return bumpState(current, {
+        dishes: exists
+          ? current.dishes.map((candidate) => (candidate.id === dish.id ? dish : candidate))
+          : [dish, ...current.dishes],
+      });
+    });
+    setEditor(null);
+    setToast(editor.id ? "菜谱已经更新" : "新菜已经加入菜库");
+  };
+
+  const deleteDish = (dish: Dish) => {
+    if (!window.confirm(`确定把“${dish.name}”移出菜库吗？备份同步时仍可识别这次删除。`)) return;
+    const now = new Date().toISOString();
+    updateState((current) =>
+      bumpState(current, {
+        dishes: current.dishes.map((candidate) =>
+          candidate.id === dish.id ? { ...candidate, deletedAt: now, updatedAt: now } : candidate,
+        ),
+        currentRound: {
+          ...current.currentRound,
+          localDishIds: current.currentRound.localDishIds.filter((id) => id !== dish.id),
+          finalDishIds: current.currentRound.finalDishIds.filter((id) => id !== dish.id),
+          updatedAt: now,
+        },
+      }),
+    );
+    setSelectedDishId(null);
+    setToast("已移出菜库");
+  };
+
+  const onPhotoChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || !editor) return;
+    try {
+      const photo = await compressPhoto(file);
+      setEditor((current) => (current ? { ...current, photo } : current));
+      setToast("照片已压缩并保存在本机");
+    } catch {
+      setToast("照片处理失败，请换一张试试");
+    }
+    event.target.value = "";
+  };
+
+  const showQr = useCallback(async (title: string, subtitle: string, payload: string, filename: string) => {
+    try {
+      const imageUrl = await QRCode.toDataURL(payload, {
+        width: 640,
+        margin: 2,
+        errorCorrectionLevel: "M",
+        color: { dark: "#292520", light: "#fffdf7" },
+      });
+      setQrModal({ title, subtitle, imageUrl, filename });
+    } catch {
+      setToast("内容较多，建议改用同步文件发送");
+    }
+  }, []);
+
+  const showInviteQr = () => {
+    const payload: InvitePayload = {
+      type: "jiafan-invite",
+      version: 1,
+      householdId: state.householdId,
+      householdName: state.householdName,
+      libraryRevision: state.revision,
+      round: {
+        id: state.currentRound.id,
+        title: state.currentRound.title,
+        date: state.currentRound.date,
+      },
+    };
+    void showQr(
+      "邀请家人来点菜",
+      "家人用“扫码收单”扫描后，再选择想吃的菜",
+      JSON.stringify(payload),
+      "今晚点菜邀请.png",
+    );
+  };
+
+  const showOrderQr = () => {
+    if (!chosenDishes.length) {
+      setToast("先选几道想吃的菜");
+      return;
+    }
+    const createdAt = new Date().toISOString();
+    const submission: OrderSubmission = {
+      id: `${state.currentRound.id}:${state.deviceId}`,
+      deviceId: state.deviceId,
+      member: state.memberName.trim() || "家人",
+      dishIds: chosenDishes.map((dish) => dish.id),
+      note: state.currentRound.note,
+      createdAt,
+    };
+    const payload: OrderPayload = {
+      type: "jiafan-order",
+      version: 1,
+      householdId: state.householdId,
+      householdName: state.householdName,
+      roundId: state.currentRound.id,
+      roundTitle: state.currentRound.title,
+      libraryRevision: state.revision,
+      submission,
+      dishes: chosenDishes.map((dish) => ({ id: dish.id, name: dish.name })),
+    };
+    void showQr(
+      `${submission.member}的点菜单`,
+      `共 ${chosenDishes.length} 道菜，请让主手机扫描`,
+      JSON.stringify(payload),
+      `${submission.member}的点菜单.png`,
+    );
+  };
+
+  const showFinalMenuQr = () => {
+    if (!finalDishes.length) {
+      setToast("先确认今晚菜单");
+      return;
+    }
+    const payload: FinalMenuPayload = {
+      type: "jiafan-final",
+      version: 1,
+      householdId: state.householdId,
+      householdName: state.householdName,
+      roundId: state.currentRound.id,
+      roundTitle: state.currentRound.title,
+      finalDishIds: finalDishes.map((dish) => dish.id),
+      dishes: finalDishes.map(({ id, name, category: dishCategory, emoji, accent }) => ({
+        id,
+        name,
+        category: dishCategory,
+        emoji,
+        accent,
+      })),
+      updatedAt: new Date().toISOString(),
+    };
+    void showQr(
+      "今晚菜单定啦",
+      `${finalDishes.map((dish) => dish.name).join("、")}`,
+      JSON.stringify(payload),
+      "今晚最终菜单.png",
+    );
+  };
+
+  const showDishQr = (dish: Dish) => {
+    const payload: DishPayload = {
+      type: "jiafan-dish",
+      version: 1,
+      householdName: state.householdName,
+      dish: { ...dish, photo: undefined },
+    };
+    void showQr(
+      `分享菜谱：${dish.name}`,
+      "扫码后可以直接加入对方菜库，照片请使用完整同步文件发送",
+      JSON.stringify(payload),
+      `${dish.name}-菜谱二维码.png`,
+    );
+  };
+
+  const showInstallQr = () => {
+    void showQr(
+      "把应用送给家人",
+      "扫码打开后，选择浏览器菜单里的“添加到主屏幕”",
+      window.location.href,
+      "咱家开饭-安装二维码.png",
+    );
+  };
+
+  const handleQrText = useCallback(
+    (raw: string) => {
+      if (/^https?:\/\//i.test(raw)) {
+        if (window.confirm("这是一个应用链接，要现在打开吗？")) window.location.href = raw;
+        return;
+      }
+      let payload: QrPayload;
+      try {
+        payload = JSON.parse(raw) as QrPayload;
+      } catch {
+        setToast("这个二维码不是“咱家开饭”的数据码");
+        return;
+      }
+      if (!payload || payload.version !== 1 || typeof payload.type !== "string") {
+        setToast("暂时无法识别这个二维码版本");
+        return;
+      }
+
+      if (payload.type === "jiafan-invite") {
+        updateState((current) => {
+          const now = new Date().toISOString();
+          const shouldArchive =
+            current.currentRound.id !== payload.round.id &&
+            (current.currentRound.localDishIds.length > 0 || current.currentRound.submissions.length > 0);
+          return bumpState(current, {
+            householdId: payload.householdId,
+            householdName: payload.householdName,
+            history: shouldArchive
+              ? [current.currentRound, ...current.history].slice(0, 20)
+              : current.history,
+            currentRound: {
+              id: payload.round.id,
+              title: payload.round.title,
+              date: payload.round.date,
+              status: "choosing",
+              localDishIds: [],
+              submissions: [],
+              finalDishIds: [],
+              note: "",
+              updatedAt: now,
+            },
+          });
+        });
+        setView("library");
+        setToast(
+          payload.libraryRevision === state.revision
+            ? "已加入这轮点餐，开始选菜吧"
+            : "已加入点餐；两边菜库版本不同，稍后可同步完整菜库",
+        );
+        return;
+      }
+
+      if (payload.type === "jiafan-order") {
+        if (payload.roundId !== state.currentRound.id) {
+          setToast("这张点菜单不属于当前这一轮，请先扫描邀请二维码");
+          return;
+        }
+        updateState((current) => {
+          const exists = current.currentRound.submissions.some(
+            (submission) => submission.id === payload.submission.id,
+          );
+          const submissions = exists
+            ? current.currentRound.submissions.map((submission) =>
+                submission.id === payload.submission.id ? payload.submission : submission,
+              )
+            : [...current.currentRound.submissions, payload.submission];
+          return bumpState(current, {
+            currentRound: {
+              ...current.currentRound,
+              submissions,
+              updatedAt: new Date().toISOString(),
+            },
+          });
+        });
+        setView("menu");
+        setToast(`收到 ${payload.submission.member} 的 ${payload.submission.dishIds.length} 道菜`);
+        return;
+      }
+
+      if (payload.type === "jiafan-final") {
+        updateState((current) => {
+          const knownIds = new Set(current.dishes.map((dish) => dish.id));
+          const placeholders: Dish[] = payload.dishes
+            .filter((dish) => !knownIds.has(dish.id))
+            .map((dish) => ({
+              ...dish,
+              minutes: 20,
+              difficulty: "家常",
+              tags: ["来自家人"],
+              ingredients: [],
+              steps: ["请通过完整菜库同步包获取详细做法。"],
+              note: "",
+              updatedAt: payload.updatedAt,
+            }));
+          return bumpState(current, {
+            householdId: payload.householdId,
+            householdName: payload.householdName,
+            dishes: [...placeholders, ...current.dishes],
+            currentRound: {
+              ...current.currentRound,
+              id: payload.roundId,
+              title: payload.roundTitle,
+              status: "confirmed",
+              finalDishIds: payload.finalDishIds,
+              updatedAt: payload.updatedAt,
+            },
+          });
+        });
+        setView("menu");
+        setToast("最终菜单已经保存");
+        return;
+      }
+
+      if (payload.type === "jiafan-dish") {
+        updateState((current) => {
+          const previous = current.dishes.find((dish) => dish.id === payload.dish.id);
+          const nextDish = previous
+            ? { ...payload.dish, photo: previous.photo || payload.dish.photo }
+            : payload.dish;
+          return bumpState(current, {
+            dishes: previous
+              ? current.dishes.map((dish) => (dish.id === payload.dish.id ? nextDish : dish))
+              : [nextDish, ...current.dishes],
+          });
+        });
+        setView("library");
+        setToast(`“${payload.dish.name}”已经加入菜库`);
+      }
+    },
+    [state.currentRound.id, state.revision, updateState],
+  );
+
+  useEffect(() => {
+    if (!scannerOpen || !videoRef.current) return;
+    let destroyed = false;
+    let scanner: { start: () => Promise<void>; destroy: () => void } | null = null;
+    setScannerError("");
+    void import("qr-scanner")
+      .then(async ({ default: QrScanner }) => {
+        if (destroyed || !videoRef.current) return;
+        scanner = new QrScanner(
+          videoRef.current,
+          (result) => {
+            handleQrText(typeof result === "string" ? result : result.data);
+            setScannerOpen(false);
+          },
+          {
+            preferredCamera: "environment",
+            returnDetailedScanResult: true,
+            highlightScanRegion: true,
+            highlightCodeOutline: true,
+          },
+        );
+        try {
+          await scanner.start();
+        } catch {
+          setScannerError("无法打开相机，可以上传二维码截图识别");
+        }
+      })
+      .catch(() => setScannerError("扫码功能加载失败，请上传二维码截图"));
+    return () => {
+      destroyed = true;
+      scanner?.destroy();
+    };
+  }, [handleQrText, scannerOpen]);
+
+  const scanQrImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const { default: QrScanner } = await import("qr-scanner");
+      const result = await QrScanner.scanImage(file, { returnDetailedScanResult: true });
+      handleQrText(typeof result === "string" ? result : result.data);
+      setScannerOpen(false);
+    } catch {
+      setToast("没有在图片里识别到二维码");
+    }
+    event.target.value = "";
+  };
+
+  const exportBackup = async () => {
+    const zip = new JSZip();
+    const now = new Date();
+    zip.file(
+      "manifest.json",
+      JSON.stringify(
+        {
+          app: "咱家开饭",
+          format: "jiafan-backup",
+          schemaVersion: state.schemaVersion,
+          householdName: state.householdName,
+          exportedAt: now.toISOString(),
+          dishCount: dishes.length,
+        },
+        null,
+        2,
+      ),
+    );
+    zip.file("data.json", JSON.stringify(state));
+    const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
+    const filename = `${state.householdName}菜库-${now.toISOString().slice(0, 10)}.zip`;
+    const file = new File([blob], filename, { type: "application/zip" });
+    const shareNavigator = navigator as Navigator & {
+      canShare?: (data: ShareData) => boolean;
+      share?: (data: ShareData) => Promise<void>;
+    };
+    try {
+      if (shareNavigator.share && shareNavigator.canShare?.({ files: [file] })) {
+        await shareNavigator.share({
+          title: `${state.householdName}菜库`,
+          text: "用“咱家开饭”的导入功能打开这个菜库同步包",
+          files: [file],
+        });
+      } else {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      setToast("同步文件已经准备好");
+    } catch (error) {
+      if ((error as Error).name !== "AbortError") setToast("导出失败，请再试一次");
+    }
+  };
+
+  const readImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      let raw = "";
+      if (file.name.toLowerCase().endsWith(".json")) {
+        raw = await file.text();
+      } else {
+        const zip = await JSZip.loadAsync(await file.arrayBuffer());
+        const entry = zip.file("data.json");
+        if (!entry) throw new Error("missing data");
+        raw = await entry.async("string");
+      }
+      const incoming = JSON.parse(raw) as unknown;
+      if (!validateImportedState(incoming)) throw new Error("invalid format");
+      const { state: merged, report } = mergeStates(state, incoming);
+      setPendingImport({ incoming, merged, report, filename: file.name });
+    } catch {
+      setToast("这个文件不是有效的菜库同步包");
+    }
+    event.target.value = "";
+  };
+
+  const applyImport = async (mode: "merge" | "replace") => {
+    if (!pendingImport) return;
+    await savePreviousState(state);
+    if (mode === "merge") {
+      setState(pendingImport.merged);
+    } else {
+      setState({
+        ...cloneState(pendingImport.incoming),
+        deviceId: state.deviceId,
+        memberName: state.memberName,
+        revision: pendingImport.incoming.revision + 1,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    setPendingImport(null);
+    setToast(mode === "merge" ? "菜库已经合并" : "菜库已经完整替换");
+  };
+
+  const restorePrevious = async () => {
+    const previous = await loadPreviousState();
+    if (!previous) {
+      setToast("暂时没有可以恢复的导入前版本");
+      return;
+    }
+    await savePreviousState(state);
+    setState(previous);
+    setToast("已恢复到上一次导入前");
+  };
+
+  const confirmMenu = () => {
+    if (!voteRows.length) {
+      setToast("还没有收到点菜结果");
+      return;
+    }
+    updateState((current) =>
+      bumpState(current, {
+        currentRound: {
+          ...current.currentRound,
+          status: "confirmed",
+          finalDishIds: voteRows.map((row) => row.dish.id),
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+    );
+    setToast("今晚菜单已经确认");
+  };
+
+  const toggleFinalDish = (dishId: string) => {
+    updateState((current) => {
+      const hasDish = current.currentRound.finalDishIds.includes(dishId);
+      return bumpState(current, {
+        currentRound: {
+          ...current.currentRound,
+          finalDishIds: hasDish
+            ? current.currentRound.finalDishIds.filter((id) => id !== dishId)
+            : [...current.currentRound.finalDishIds, dishId],
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    });
+  };
+
+  const startNewRound = () => {
+    if (!window.confirm("开始新一轮点菜？当前菜单会保存在历史记录中。")) return;
+    const now = new Date().toISOString();
+    updateState((current) =>
+      bumpState(current, {
+        history: [current.currentRound, ...current.history].slice(0, 20),
+        currentRound: {
+          id: createId("meal"),
+          title: "今天晚餐",
+          date: now.slice(0, 10),
+          status: "choosing",
+          localDishIds: [],
+          submissions: [],
+          finalDishIds: [],
+          note: "",
+          updatedAt: now,
+        },
+      }),
+    );
+    setView("home");
+    setToast("新一轮点菜开始啦");
+  };
+
+  const installApp = async () => {
+    const promptEvent = deferredInstall as Event & {
+      prompt?: () => Promise<void>;
+      userChoice?: Promise<{ outcome: string }>;
+    };
+    if (promptEvent?.prompt) {
+      await promptEvent.prompt();
+      await promptEvent.userChoice;
+      setDeferredInstall(null);
+    } else {
+      setInstallHelpOpen(true);
+    }
+  };
+
+  if (!ready) {
+    return (
+      <main className="app-loading">
+        <div className="loading-bowl" aria-hidden="true">
+          <span>🍚</span>
+        </div>
+        <p>正在打开咱家菜库…</p>
+      </main>
+    );
+  }
+
+  return (
+    <main className="app-shell">
+      <div className="desktop-glow desktop-glow--one" aria-hidden="true" />
+      <div className="desktop-glow desktop-glow--two" aria-hidden="true" />
+      <div className="phone-app">
+        <header className="topbar">
+          <button className="brand" onClick={() => setView("home")} aria-label="返回首页">
+            <span className="brand-mark" aria-hidden="true">
+              饭
+            </span>
+            <span>
+              <strong>咱家开饭</strong>
+              <small>{state.householdName}的离线菜库</small>
+            </span>
+          </button>
+          <button className="local-pill" onClick={() => setView("sync")}> 
+            <span className="status-dot" aria-hidden="true" />
+            本机保存
+          </button>
+        </header>
+
+        <div className="view-wrap">
+          {view === "home" && (
+            <section className="view-panel home-view" aria-label="首页">
+              <div className="hero-card">
+                <div className="hero-copy">
+                  <span className="eyebrow">{formatDay(state.currentRound.date)} · 一起点菜</span>
+                  <h1>今晚想吃点什么？</h1>
+                  <p>不知道吃啥，就让家里的拿手菜替你做决定。</p>
+                  <button className="primary-button hero-button" onClick={pickRecommendations}>
+                    <span aria-hidden="true">✦</span>
+                    换一桌试试
+                  </button>
+                </div>
+                <div className="hero-dish" aria-hidden="true">
+                  <span className="hero-steam hero-steam--one" />
+                  <span className="hero-steam hero-steam--two" />
+                  <span className="hero-plate">🍲</span>
+                </div>
+              </div>
+
+              <div className="section-heading">
+                <div>
+                  <span className="section-kicker">今日灵感</span>
+                  <h2>荤素汤，刚刚好</h2>
+                </div>
+                <button className="text-button" onClick={pickRecommendations}>
+                  再换一组
+                </button>
+              </div>
+
+              <div className="recommend-grid">
+                {recommendations.map((dish) => {
+                  const chosen = state.currentRound.localDishIds.includes(dish.id);
+                  return (
+                    <article className="recommend-card" key={dish.id}>
+                      <button className="card-main" onClick={() => setSelectedDishId(dish.id)}>
+                        <DishVisual dish={dish} />
+                        <span className="dish-category">{dish.category}</span>
+                        <h3>{dish.name}</h3>
+                        <p>
+                          {dish.minutes} 分钟 · {dish.difficulty}
+                        </p>
+                      </button>
+                      <button
+                        className={`quick-add ${chosen ? "quick-add--active" : ""}`}
+                        onClick={() => toggleDish(dish.id)}
+                        aria-label={chosen ? `取消点${dish.name}` : `点${dish.name}`}
+                      >
+                        {chosen ? "✓" : "+"}
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <button className="menu-summary" onClick={() => setView("menu")}>
+                <span className="menu-summary-icon" aria-hidden="true">
+                  🥢
+                </span>
+                <span>
+                  <small>我的点菜单</small>
+                  <strong>
+                    {chosenDishes.length
+                      ? chosenDishes.map((dish) => dish.name).join("、")
+                      : "还没点菜，去菜库逛逛"}
+                  </strong>
+                </span>
+                <b>{chosenDishes.length}</b>
+              </button>
+
+              <div className="home-actions">
+                <button className="soft-action" onClick={showInviteQr}>
+                  <span aria-hidden="true">⌁</span>
+                  <strong>邀请家人</strong>
+                  <small>扫码加入这轮点餐</small>
+                </button>
+                <button className="soft-action" onClick={() => setScannerOpen(true)}>
+                  <span aria-hidden="true">▦</span>
+                  <strong>扫码收单</strong>
+                  <small>面对面汇总想吃的菜</small>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {view === "library" && (
+            <section className="view-panel library-view" aria-label="家庭菜库">
+              <div className="page-title-row">
+                <div>
+                  <span className="section-kicker">{dishes.length} 道家常味</span>
+                  <h1>家庭菜库</h1>
+                </div>
+                <button className="round-add" onClick={openNewDish} aria-label="新增菜品">
+                  +
+                </button>
+              </div>
+
+              <label className="search-box">
+                <span aria-hidden="true">⌕</span>
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="搜菜名、食材或口味"
+                />
+                {query && (
+                  <button onClick={() => setQuery("")} aria-label="清除搜索">
+                    ×
+                  </button>
+                )}
+              </label>
+
+              <div className="category-scroll" role="tablist" aria-label="菜品分类">
+                {categories.map((item) => (
+                  <button
+                    key={item}
+                    className={category === item ? "category-chip category-chip--active" : "category-chip"}
+                    onClick={() => setCategory(item)}
+                    role="tab"
+                    aria-selected={category === item}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+
+              {filteredDishes.length ? (
+                <div className="library-grid">
+                  {filteredDishes.map((dish) => {
+                    const chosen = state.currentRound.localDishIds.includes(dish.id);
+                    return (
+                      <article className="dish-card" key={dish.id}>
+                        <button className="dish-card-open" onClick={() => setSelectedDishId(dish.id)}>
+                          <DishVisual dish={dish} compact />
+                          <span className="dish-card-body">
+                            <span className="dish-card-meta">
+                              {dish.category} · {dish.minutes} 分钟
+                            </span>
+                            <strong>{dish.name}</strong>
+                            <small>{dish.tags.slice(0, 2).join(" · ") || dish.difficulty}</small>
+                          </span>
+                        </button>
+                        <button
+                          className={`select-dot ${chosen ? "select-dot--active" : ""}`}
+                          onClick={() => toggleDish(dish.id)}
+                          aria-label={chosen ? `取消点${dish.name}` : `点${dish.name}`}
+                        >
+                          {chosen ? "✓" : "+"}
+                        </button>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <EmptyState emoji="🥬" title="没有找到这道菜" text="换个关键词，或者把它加入咱家菜库。" />
+              )}
+
+              <button className="floating-add" onClick={openNewDish}>
+                <span aria-hidden="true">＋</span>
+                记一道新菜
+              </button>
+            </section>
+          )}
+
+          {view === "menu" && (
+            <section className="view-panel menu-view" aria-label="今日菜单">
+              <div className="page-title-row menu-title-row">
+                <div>
+                  <span className="section-kicker">{formatDay(state.currentRound.date)}</span>
+                  <h1>{state.currentRound.status === "confirmed" ? "今晚开饭" : "今日点餐"}</h1>
+                </div>
+                <button className="subtle-button" onClick={startNewRound}>
+                  新一轮
+                </button>
+              </div>
+
+              {state.currentRound.status === "confirmed" ? (
+                <>
+                  <div className="confirmed-banner">
+                    <span aria-hidden="true">✓</span>
+                    <div>
+                      <strong>菜单已经定好啦</strong>
+                      <p>共 {finalDishes.length} 道菜，按顺序查看做法就能开饭。</p>
+                    </div>
+                  </div>
+                  <div className="cook-list">
+                    {finalDishes.map((dish, index) => (
+                      <button className="cook-row" key={dish.id} onClick={() => setSelectedDishId(dish.id)}>
+                        <span className="cook-index">{String(index + 1).padStart(2, "0")}</span>
+                        <DishVisual dish={dish} compact />
+                        <span>
+                          <strong>{dish.name}</strong>
+                          <small>
+                            {dish.minutes} 分钟 · {dish.steps.length} 个步骤
+                          </small>
+                        </span>
+                        <b>›</b>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="button-row">
+                    <button className="secondary-button" onClick={showFinalMenuQr}>
+                      出示最终菜单码
+                    </button>
+                    <button
+                      className="ghost-button"
+                      onClick={() =>
+                        updateState((current) =>
+                          bumpState(current, {
+                            currentRound: { ...current.currentRound, status: "choosing" },
+                          }),
+                        )
+                      }
+                    >
+                      继续调整
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="member-card">
+                    <label>
+                      <span>我的名字</span>
+                      <input
+                        value={state.memberName}
+                        maxLength={12}
+                        onChange={(event) =>
+                          updateState((current) => bumpState(current, { memberName: event.target.value }))
+                        }
+                      />
+                    </label>
+                    <span className="member-avatar" aria-hidden="true">
+                      {(state.memberName || "我").slice(0, 1)}
+                    </span>
+                  </div>
+
+                  <div className="section-heading compact-heading">
+                    <div>
+                      <span className="section-kicker">我想吃</span>
+                      <h2>{chosenDishes.length ? `已经选了 ${chosenDishes.length} 道` : "先选几道菜"}</h2>
+                    </div>
+                    <button className="text-button" onClick={() => setView("library")}>去菜库</button>
+                  </div>
+
+                  {chosenDishes.length ? (
+                    <div className="chosen-strip">
+                      {chosenDishes.map((dish) => (
+                        <button key={dish.id} onClick={() => toggleDish(dish.id)}>
+                          <span>{dish.emoji}</span>
+                          {dish.name}
+                          <b>×</b>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState emoji="🥢" title="点菜单还是空的" text="去菜库点几道，或者让首页替你随机搭配。" />
+                  )}
+
+                  <label className="note-box">
+                    <span>口味备注</span>
+                    <input
+                      value={state.currentRound.note}
+                      onChange={(event) =>
+                        updateState((current) =>
+                          bumpState(current, {
+                            currentRound: {
+                              ...current.currentRound,
+                              note: event.target.value,
+                              updatedAt: new Date().toISOString(),
+                            },
+                          }),
+                        )
+                      }
+                      placeholder="例如：少辣、不要香菜"
+                    />
+                  </label>
+
+                  <button className="primary-button full-button" onClick={showOrderQr}>
+                    <span aria-hidden="true">▦</span>
+                    生成我的点菜单二维码
+                  </button>
+
+                  <div className="divider-label"><span>主手机收单区</span></div>
+
+                  <div className="collect-actions">
+                    <button onClick={showInviteQr}>
+                      <span aria-hidden="true">⌁</span>
+                      <strong>邀请点菜</strong>
+                      <small>先让家人扫描</small>
+                    </button>
+                    <button onClick={() => setScannerOpen(true)}>
+                      <span aria-hidden="true">▦</span>
+                      <strong>扫码收单</strong>
+                      <small>再收每个人的选择</small>
+                    </button>
+                  </div>
+
+                  <div className="section-heading compact-heading votes-heading">
+                    <div>
+                      <span className="section-kicker">全家投票</span>
+                      <h2>{voteRows.length ? `收到 ${state.currentRound.submissions.length} 份点菜单` : "等待家人点菜"}</h2>
+                    </div>
+                  </div>
+
+                  {voteRows.length ? (
+                    <div className="vote-list">
+                      {voteRows.map(({ dish, members }) => {
+                        const included =
+                          !state.currentRound.finalDishIds.length ||
+                          state.currentRound.finalDishIds.includes(dish.id);
+                        return (
+                          <button
+                            className={included ? "vote-row" : "vote-row vote-row--muted"}
+                            key={dish.id}
+                            onClick={() => toggleFinalDish(dish.id)}
+                          >
+                            <DishVisual dish={dish} compact />
+                            <span>
+                              <strong>{dish.name}</strong>
+                              <small>{members.join("、")}想吃</small>
+                            </span>
+                            <b>{members.length} 票</b>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="waiting-card">
+                      <span aria-hidden="true">⌁</span>
+                      <p>让家人面对面出示点菜单二维码，主手机逐个扫描即可汇总。</p>
+                    </div>
+                  )}
+
+                  <button className="primary-button full-button confirm-button" onClick={confirmMenu}>
+                    确认今晚菜单
+                  </button>
+                </>
+              )}
+            </section>
+          )}
+
+          {view === "sync" && (
+            <section className="view-panel sync-view" aria-label="同步与备份">
+              <div className="page-title-row">
+                <div>
+                  <span className="section-kicker">无需账号与服务器</span>
+                  <h1>同步与备份</h1>
+                </div>
+              </div>
+
+              <div className="privacy-card">
+                <span className="privacy-lock" aria-hidden="true">⌂</span>
+                <div>
+                  <strong>菜谱只在你的手机里</strong>
+                  <p>照片、做法和点餐记录不会上传；需要换机或分享时，由你主动导出。</p>
+                </div>
+              </div>
+
+              <div className="sync-section">
+                <div className="sync-title">
+                  <span>01</span>
+                  <div><strong>面对面二维码</strong><small>点餐、菜谱和最终菜单</small></div>
+                </div>
+                <div className="sync-grid">
+                  <button className="sync-action-card sync-action-card--warm" onClick={showInviteQr}>
+                    <span aria-hidden="true">⌁</span>
+                    <strong>邀请点菜</strong>
+                    <small>创建这一轮的邀请二维码</small>
+                  </button>
+                  <button className="sync-action-card" onClick={() => setScannerOpen(true)}>
+                    <span aria-hidden="true">▦</span>
+                    <strong>扫描二维码</strong>
+                    <small>接收邀请、菜谱或点菜单</small>
+                  </button>
+                </div>
+              </div>
+
+              <div className="sync-section">
+                <div className="sync-title">
+                  <span>02</span>
+                  <div><strong>完整菜库同步</strong><small>包含压缩照片与所有做法</small></div>
+                </div>
+                <div className="file-actions">
+                  <button onClick={() => void exportBackup()}>
+                    <span className="file-action-icon" aria-hidden="true">↑</span>
+                    <span><strong>导出并发送</strong><small>{dishes.length} 道菜 · 同步包</small></span>
+                    <b>›</b>
+                  </button>
+                  <button onClick={() => importInputRef.current?.click()}>
+                    <span className="file-action-icon file-action-icon--green" aria-hidden="true">↓</span>
+                    <span><strong>导入并合并</strong><small>不会直接覆盖本机菜谱</small></span>
+                    <b>›</b>
+                  </button>
+                  <button onClick={() => void restorePrevious()}>
+                    <span className="file-action-icon file-action-icon--sand" aria-hidden="true">↶</span>
+                    <span><strong>恢复导入前版本</strong><small>撤销最近一次导入或替换</small></span>
+                    <b>›</b>
+                  </button>
+                </div>
+                <input
+                  ref={importInputRef}
+                  className="visually-hidden"
+                  type="file"
+                  accept=".zip,.json,application/zip,application/json"
+                  onChange={readImportFile}
+                />
+              </div>
+
+              <div className="sync-section">
+                <div className="sync-title">
+                  <span>03</span>
+                  <div><strong>把应用给家人</strong><small>分享的只是程序，不含你的数据</small></div>
+                </div>
+                <div className="install-card">
+                  <div className="mini-phone" aria-hidden="true"><span>饭</span></div>
+                  <div><strong>添加到手机桌面</strong><small>安装后像普通 App 一样打开，也能离线使用。</small></div>
+                  <button onClick={() => void installApp()}>添加</button>
+                </div>
+                <button className="share-link-button" onClick={showInstallQr}>
+                  <span aria-hidden="true">▦</span>
+                  生成应用安装二维码
+                </button>
+              </div>
+
+              <div className="device-card">
+                <label>
+                  <span>家庭名称</span>
+                  <input
+                    value={state.householdName}
+                    maxLength={16}
+                    onChange={(event) =>
+                      updateState((current) => bumpState(current, { householdName: event.target.value }))
+                    }
+                  />
+                </label>
+                <label>
+                  <span>这部手机上的名字</span>
+                  <input
+                    value={state.memberName}
+                    maxLength={12}
+                    onChange={(event) =>
+                      updateState((current) => bumpState(current, { memberName: event.target.value }))
+                    }
+                  />
+                </label>
+                <p>本机编号 · {state.deviceId.slice(-8)}</p>
+              </div>
+            </section>
+          )}
+        </div>
+
+        <nav className="bottom-nav" aria-label="主要导航">
+          {([
+            ["home", "⌂", "今天吃啥"],
+            ["library", "菜", "家庭菜库"],
+            ["menu", "单", "今日菜单"],
+            ["sync", "▦", "同步备份"],
+          ] as Array<[ViewName, string, string]>).map(([target, icon, label]) => (
+            <button
+              key={target}
+              className={view === target ? "nav-item nav-item--active" : "nav-item"}
+              onClick={() => setView(target)}
+              aria-current={view === target ? "page" : undefined}
+            >
+              <span aria-hidden="true">{icon}</span>
+              {label}
+              {target === "menu" && chosenDishes.length > 0 && <b>{chosenDishes.length}</b>}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {selectedDish && (
+        <Sheet onClose={() => setSelectedDishId(null)} label={`${selectedDish.name}菜谱`} className="recipe-sheet">
+          <div className="recipe-hero">
+            <DishVisual dish={selectedDish} />
+            <span className="recipe-category">{selectedDish.category}</span>
+          </div>
+          <div className="recipe-heading">
+            <div>
+              <h2>{selectedDish.name}</h2>
+              <p>{selectedDish.tags.join(" · ")}</p>
+            </div>
+            <button
+              className={state.currentRound.localDishIds.includes(selectedDish.id) ? "recipe-add recipe-add--active" : "recipe-add"}
+              onClick={() => toggleDish(selectedDish.id)}
+            >
+              {state.currentRound.localDishIds.includes(selectedDish.id) ? "已点 ✓" : "+ 点这道"}
+            </button>
+          </div>
+          <div className="recipe-facts">
+            <span><b>{selectedDish.minutes}</b><small>分钟</small></span>
+            <span><b>{selectedDish.difficulty}</b><small>难度</small></span>
+            <span><b>{selectedDish.ingredients.length}</b><small>样食材</small></span>
+          </div>
+          <section className="recipe-section">
+            <h3>准备食材</h3>
+            {selectedDish.ingredients.length ? (
+              <div className="ingredient-list">
+                {selectedDish.ingredients.map((ingredient, index) => (
+                  <div key={`${ingredient.name}-${index}`}><span>{ingredient.name}</span><b>{ingredient.amount}</b></div>
+                ))}
+              </div>
+            ) : <p className="recipe-placeholder">还没有记录食材用量。</p>}
+          </section>
+          <section className="recipe-section">
+            <h3>照着做</h3>
+            {selectedDish.steps.length ? (
+              <ol className="step-list">
+                {selectedDish.steps.map((step, index) => (
+                  <li key={`${step}-${index}`}><span>{index + 1}</span><p>{step}</p></li>
+                ))}
+              </ol>
+            ) : <p className="recipe-placeholder">还没有记录做法，点“编辑菜谱”补上吧。</p>}
+          </section>
+          {selectedDish.note && <div className="family-note"><span aria-hidden="true">♥</span><p><strong>咱家小贴士</strong>{selectedDish.note}</p></div>}
+          <div className="recipe-actions">
+            <button onClick={() => showDishQr(selectedDish)}>菜谱二维码</button>
+            <button onClick={() => openDishEditor(selectedDish)}>编辑菜谱</button>
+            <button className="danger-text" onClick={() => deleteDish(selectedDish)}>删除</button>
+          </div>
+        </Sheet>
+      )}
+
+      {editor && (
+        <Sheet onClose={() => setEditor(null)} label={editor.id ? "编辑菜谱" : "新增菜谱"} className="editor-sheet">
+          <form onSubmit={saveDish}>
+            <div className="editor-title"><span className="section-kicker">记住家的味道</span><h2>{editor.id ? "编辑这道菜" : "记一道新菜"}</h2></div>
+            <label className="photo-picker" style={{ "--draft-accent": editor.accent } as React.CSSProperties}>
+              {editor.photo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={editor.photo} alt="菜品预览" />
+              ) : <span><b>{editor.emoji || "🍳"}</b><small>拍照或选图</small></span>}
+              <input type="file" accept="image/*" onChange={(event) => void onPhotoChange(event)} />
+            </label>
+            <div className="form-grid two-columns">
+              <label><span>菜名 *</span><input value={editor.name} onChange={(event) => setEditor({ ...editor, name: event.target.value })} placeholder="例如：糖醋排骨" /></label>
+              <label><span>小图标</span><input value={editor.emoji} onChange={(event) => setEditor({ ...editor, emoji: event.target.value })} maxLength={4} /></label>
+            </div>
+            <div className="form-grid two-columns">
+              <label><span>分类</span><select value={editor.category} onChange={(event) => setEditor({ ...editor, category: event.target.value as DishDraft["category"] })}>{categories.filter((item) => item !== "全部").map((item) => <option key={item}>{item}</option>)}</select></label>
+              <label><span>大约用时</span><div className="input-suffix"><input type="number" min="1" value={editor.minutes} onChange={(event) => setEditor({ ...editor, minutes: event.target.value })} /><b>分钟</b></div></label>
+            </div>
+            <div className="form-grid two-columns">
+              <label><span>难度</span><select value={editor.difficulty} onChange={(event) => setEditor({ ...editor, difficulty: event.target.value as DishDraft["difficulty"] })}><option>简单</option><option>家常</option><option>拿手菜</option></select></label>
+              <label><span>卡片颜色</span><input className="color-input" type="color" value={editor.accent} onChange={(event) => setEditor({ ...editor, accent: event.target.value })} /></label>
+            </div>
+            <label className="form-field"><span>标签</span><input value={editor.tags} onChange={(event) => setEditor({ ...editor, tags: event.target.value })} placeholder="下饭, 快手, 孩子爱吃" /><small>用逗号分开</small></label>
+            <label className="form-field"><span>食材与用量</span><textarea value={editor.ingredients} onChange={(event) => setEditor({ ...editor, ingredients: event.target.value })} rows={5} placeholder={"五花肉｜500克\n冰糖｜20克\n生抽｜2勺"} /><small>每行一种，用“｜”隔开食材和用量</small></label>
+            <label className="form-field"><span>做法步骤</span><textarea value={editor.steps} onChange={(event) => setEditor({ ...editor, steps: event.target.value })} rows={7} placeholder={"先把食材洗净切好\n热锅下油，炒香配料\n加入主料翻炒调味"} /><small>每行一个步骤，保存后自动编号</small></label>
+            <label className="form-field"><span>咱家小贴士</span><textarea value={editor.note} onChange={(event) => setEditor({ ...editor, note: event.target.value })} rows={3} placeholder="例如：爸爸不吃香菜，孩子那份少辣" /></label>
+            <button className="primary-button full-button save-dish-button" type="submit">保存这道菜</button>
+          </form>
+        </Sheet>
+      )}
+
+      {qrModal && (
+        <Sheet onClose={() => setQrModal(null)} label={qrModal.title} className="qr-sheet">
+          <div className="qr-heading"><span className="section-kicker">面对面扫一扫</span><h2>{qrModal.title}</h2><p>{qrModal.subtitle}</p></div>
+          <div className="qr-frame">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={qrModal.imageUrl} alt={`${qrModal.title}二维码`} />
+            <span className="qr-center">饭</span>
+          </div>
+          <p className="qr-tip">提高手机亮度，二维码距离镜头约 20 厘米</p>
+          <a className="secondary-button qr-download" href={qrModal.imageUrl} download={qrModal.filename}>保存二维码图片</a>
+        </Sheet>
+      )}
+
+      {scannerOpen && (
+        <Sheet onClose={() => setScannerOpen(false)} label="扫描二维码" className="scanner-sheet">
+          <div className="qr-heading"><span className="section-kicker">接收家人的选择</span><h2>扫码收单</h2><p>可以识别邀请、点菜单、最终菜单和单道菜谱。</p></div>
+          <div className="camera-wrap">
+            <video ref={videoRef} muted playsInline />
+            <span className="scan-corner scan-corner--one" /><span className="scan-corner scan-corner--two" /><span className="scan-corner scan-corner--three" /><span className="scan-corner scan-corner--four" />
+            {scannerError && <div className="camera-error"><span>📷</span><p>{scannerError}</p></div>}
+          </div>
+          <button className="secondary-button full-button" onClick={() => qrImageInputRef.current?.click()}>从相册选择二维码截图</button>
+          <input ref={qrImageInputRef} className="visually-hidden" type="file" accept="image/*" onChange={(event) => void scanQrImage(event)} />
+        </Sheet>
+      )}
+
+      {pendingImport && (
+        <Sheet onClose={() => setPendingImport(null)} label="确认导入菜库" className="import-sheet">
+          <div className="import-heading"><span className="section-kicker">导入前先核对</span><h2>发现一份菜库同步包</h2><p>{pendingImport.filename}</p></div>
+          <div className="import-stats">
+            <span><b>+{pendingImport.report.added}</b><small>新增</small></span>
+            <span><b>{pendingImport.report.updated}</b><small>更新</small></span>
+            <span><b>{pendingImport.report.deleted}</b><small>删除</small></span>
+            <span className={pendingImport.report.conflicts ? "has-conflict" : ""}><b>{pendingImport.report.conflicts}</b><small>冲突</small></span>
+          </div>
+          <div className="import-explain"><strong>推荐“合并到本机”</strong><p>相同菜品保留修改时间较新的版本；导入前会自动保存当前菜库，随时可以撤回。</p></div>
+          <button className="primary-button full-button" onClick={() => void applyImport("merge")}>合并到本机菜库</button>
+          <button className="ghost-button full-button" onClick={() => void applyImport("replace")}>用同步包完全替换</button>
+        </Sheet>
+      )}
+
+      {installHelpOpen && (
+        <Sheet onClose={() => setInstallHelpOpen(false)} label="添加到手机桌面" className="install-sheet">
+          <div className="install-help-icon" aria-hidden="true">饭</div>
+          <div className="import-heading"><span className="section-kicker">安装后可以离线用</span><h2>添加到手机桌面</h2></div>
+          <ol className="install-steps">
+            <li><span>1</span><p><strong>iPhone</strong>用 Safari 打开，点底部“分享”，再选“添加到主屏幕”。</p></li>
+            <li><span>2</span><p><strong>安卓</strong>点浏览器右上角菜单，选择“添加到主屏幕”或“安装应用”。</p></li>
+            <li><span>3</span><p>以后直接点桌面的“咱家开饭”，没有网络也能查看菜谱。</p></li>
+          </ol>
+          <button className="primary-button full-button" onClick={() => setInstallHelpOpen(false)}>知道了</button>
+        </Sheet>
+      )}
+
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </main>
+  );
+}
