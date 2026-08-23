@@ -1,6 +1,7 @@
 import type { AppState, OrderSubmission } from "./data";
 
 const CONFIG_KEY = "jiafan-google-sync-v1";
+const INVITE_HASH_KEY = "family";
 
 export type CloudConfig = {
   scriptUrl: string;
@@ -32,6 +33,33 @@ type CloudResponse = {
 export function loadCloudConfig(): CloudConfig {
   const fallback: CloudConfig = { scriptUrl: "", familyId: "", familyKey: "", enabled: false };
   try {
+    const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get(INVITE_HASH_KEY);
+    if (inviteToken) {
+      try {
+        const normalized = inviteToken.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+        const invited = JSON.parse(atob(padded)) as { s?: string; i?: string; k?: string };
+        const scriptUrl = String(invited.s || "");
+        const familyId = String(invited.i || "");
+        const familyKey = String(invited.k || "");
+        if (
+          /^https:\/\/script\.google\.com\/macros\/s\//i.test(scriptUrl) &&
+          familyId.length > 0 && familyKey.length >= 8
+        ) {
+          const config: CloudConfig = {
+            scriptUrl,
+            familyId: familyId.toUpperCase(),
+            familyKey,
+            enabled: true,
+          };
+          localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+          window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+          return config;
+        }
+      } catch {
+        // Ignore a damaged invite and keep any valid configuration already saved on this device.
+      }
+    }
     const saved = localStorage.getItem(CONFIG_KEY);
     return saved ? { ...fallback, ...(JSON.parse(saved) as Partial<CloudConfig>) } : fallback;
   } catch {
@@ -51,6 +79,18 @@ export function createFamilyKey() {
   const values = new Uint32Array(4);
   crypto.getRandomValues(values);
   return Array.from(values, (value) => value.toString(36)).join("").slice(0, 24);
+}
+
+export function createFamilyInviteLink(config: CloudConfig) {
+  const payload = btoa(JSON.stringify({
+    s: config.scriptUrl.trim(),
+    i: config.familyId.trim().toUpperCase(),
+    k: config.familyKey.trim(),
+  })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = `${INVITE_HASH_KEY}=${payload}`;
+  return url.toString();
 }
 
 function cloudState(state: AppState): AppState {

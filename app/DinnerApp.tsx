@@ -34,6 +34,7 @@ import {
 import {
   applyCloudState,
   createFamilyId,
+  createFamilyInviteLink,
   createFamilyKey,
   loadCloudConfig,
   saveCloudConfig,
@@ -467,6 +468,25 @@ export default function DinnerApp() {
     setCloudConfig(nextConfig);
     setCloudStatus("off");
     setCloudMessage("已停止云同步，本机数据仍然保留");
+  };
+
+  const shareCloudInvite = async () => {
+    try {
+      const url = createFamilyInviteLink(cloudConfig);
+      if (navigator.share) {
+        await navigator.share({
+          title: "加入咱家开饭",
+          text: "点开链接即可加入家庭菜库，不需要手动填写同步信息。",
+          url,
+        });
+        setToast("家庭邀请链接已经准备好");
+      } else {
+        await navigator.clipboard.writeText(url);
+        setToast("家庭邀请链接已复制");
+      }
+    } catch (error) {
+      if ((error as Error).name !== "AbortError") setToast("邀请链接分享失败，请再试一次");
+    }
   };
 
   const claimCloudCollector = () => {
@@ -1810,6 +1830,11 @@ export default function DinnerApp() {
                   )}
                   <div className="cloud-actions">
                     <button className="primary-button" onClick={connectCloud}>{cloudConfig.enabled ? "立即同步" : "连接并迁移本机数据"}</button>
+                    {cloudConfig.enabled && (
+                      <button className="secondary-button" onClick={() => void shareCloudInvite()}>
+                        分享家庭邀请链接
+                      </button>
+                    )}
                     {cloudConfig.enabled && !isCollector && (
                       <button className="secondary-button" disabled={cloudStatus === "syncing"} onClick={claimCloudCollector}>
                         将本机设为主手机
@@ -1817,7 +1842,7 @@ export default function DinnerApp() {
                     )}
                     {cloudConfig.enabled && <button className="ghost-button" onClick={disconnectCloud}>暂停同步</button>}
                   </div>
-                  <p>首次连接会把本机现有菜库和照片迁移到云端；其他手机填写同样三项即可加入。</p>
+                  <p>首次连接会把本机现有菜库和照片迁移到云端；分享家庭邀请链接后，家人点开即可自动加入。邀请链接包含同步密钥，只发给家人。</p>
                 </div>
               </div>
 
