@@ -16,6 +16,10 @@ export type CloudSyncResult = {
   uploadedPhotos?: number;
 };
 
+export type CloudSyncOptions = {
+  claimCollector?: boolean;
+};
+
 type CloudResponse = {
   ok: boolean;
   error?: string;
@@ -80,7 +84,11 @@ export function applyCloudState(local: AppState, cloud: AppState): AppState {
   };
 }
 
-export async function syncWithCloud(config: CloudConfig, state: AppState): Promise<CloudSyncResult> {
+export async function syncWithCloud(
+  config: CloudConfig,
+  state: AppState,
+  options: CloudSyncOptions = {},
+): Promise<CloudSyncResult> {
   const scriptUrl = config.scriptUrl.trim();
   if (!/^https:\/\/script\.google\.com\/macros\/s\//i.test(scriptUrl)) {
     throw new Error("请填写正确的 Google Apps Script 网页应用地址");
@@ -93,6 +101,7 @@ export async function syncWithCloud(config: CloudConfig, state: AppState): Promi
     headers: { "Content-Type": "text/plain;charset=utf-8" },
     body: JSON.stringify({
       action: "sync",
+      claimCollector: Boolean(options.claimCollector),
       familyId: config.familyId.trim().toUpperCase(),
       familyKey: config.familyKey.trim(),
       state: cloudState(state),
