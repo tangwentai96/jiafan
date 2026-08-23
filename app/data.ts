@@ -29,6 +29,8 @@ export type OrderSubmission = {
   dishIds: string[];
   note: string;
   createdAt: string;
+  updatedAt?: string;
+  status?: "submitted";
 };
 
 export type MealRound = {
@@ -39,6 +41,8 @@ export type MealRound = {
   /** Device that created this round and is allowed to make the final call. */
   collectorDeviceId?: string;
   localDishIds: string[];
+  /** Draft note kept only on the current device until the user submits. */
+  localNote?: string;
   submissions: OrderSubmission[];
   /** Set after the collector has manually adjusted the suggested menu. */
   menuEdited?: boolean;
@@ -325,6 +329,7 @@ export function createInitialState(): AppState {
       status: "choosing",
       collectorDeviceId: deviceId,
       localDishIds: [],
+      localNote: "",
       submissions: [],
       menuEdited: false,
       finalDishIds: [],

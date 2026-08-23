@@ -80,6 +80,12 @@ test("keeps the promised offline data and QR workflows in the product", async ()
   assert.match(source, /jiafan-final/);
   assert.match(source, /jiafan-dish/);
   assert.match(source, /Google Sheet 家庭同步/);
+  assert.match(source, /提交点菜单/);
+  assert.match(source, /全桌已经点了什么/);
+  assert.match(source, /分享点餐链接/);
   assert.match(cloudSource, /syncWithCloud/);
+  assert.match(cloudSource, /createRoleInviteLink/);
+  assert.match(appsScript, /mergeDishes_/);
+  assert.match(appsScript, /mergeSubmissions_/);
   assert.match(appsScript, /movePhotosToDrive_/);
 });

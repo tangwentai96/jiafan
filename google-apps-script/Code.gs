@@ -6,14 +6,17 @@ const CHUNK_SIZE = 45000;
 
 function setup() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
-  ensureSheet_(book, STATE_SHEET, ['家庭码', '云端版本', '更新时间', '密钥摘要', '分块序号', '数据分块']);
+  ensureSheet_(book, STATE_SHEET, [
+    '家庭码', '云端版本', '更新时间', '厨师密钥摘要', '分块序号', '数据分块',
+    '家人密钥摘要', '点餐密钥摘要',
+  ]);
   ensureSheet_(book, DISH_SHEET, ['家庭码', '菜品编号', '菜名', '分类', '用时', '难度', '标签', '照片链接', '更新时间', '已删除']);
   ensureSheet_(book, ARCHIVE_SHEET, ['家庭码', '菜单编号', '日期', '标题', '状态', '菜品', '备注', '更新时间']);
   return '初始化完成，可以部署为网页应用。';
 }
 
 function doGet() {
-  return json_({ ok: true, service: '咱家开饭 Google Sheet 同步服务', version: 1 });
+  return json_({ ok: true, service: '咱家开饭 Google Sheet 同步服务', version: 2 });
 }
 
 function doPost(event) {
@@ -28,11 +31,12 @@ function doPost(event) {
 
 function sync_(body) {
   const familyId = cleanId_(body.familyId);
-  const familyKey = String(body.familyKey || '').trim();
+  const accessKey = String(body.familyKey || '').trim();
   const incoming = body.state;
+  const pullOnly = body.pullOnly === true;
   if (!familyId) throw new Error('家庭码不能为空');
-  if (familyKey.length < 8) throw new Error('同步密钥至少需要 8 个字符');
-  if (!incoming || incoming.schemaVersion !== 1 || !Array.isArray(incoming.dishes)) {
+  if (accessKey.length < 8) throw new Error('同步密钥至少需要 8 个字符');
+  if (!incoming || incoming.schemaVersion !== 1 || !Array.isArray(incoming.dishes) || !incoming.currentRound) {
     throw new Error('应用数据格式不正确');
   }
 
@@ -42,32 +46,46 @@ function sync_(body) {
     const book = SpreadsheetApp.getActiveSpreadsheet();
     setup();
     const storedRecord = readFamily_(book, familyId);
-    const keyHash = hash_(familyKey);
-    if (storedRecord && storedRecord.keyHash !== keyHash) throw new Error('家庭码或同步密钥不正确');
-
-    const photoResult = movePhotosToDrive_(incoming, familyId);
     const created = !storedRecord;
-    if (storedRecord && sameCloudState_(storedRecord.state, photoResult.state)) {
+    let access;
+    if (storedRecord) {
+      access = resolveAccess_(storedRecord, accessKey);
+    } else {
+      access = accessHashes_(accessKey);
+      access.role = 'chef';
+    }
+
+    const photoResult = !pullOnly && access.role !== 'guest'
+      ? movePhotosToDrive_(incoming, familyId)
+      : { state: clone_(incoming), uploaded: 0 };
+    const merged = storedRecord
+      ? (pullOnly ? clone_(storedRecord.state) : mergeState_(storedRecord.state, photoResult.state, access.role))
+      : firstState_(photoResult.state);
+    const accessUpgraded = Boolean(storedRecord) &&
+      (!storedRecord.familyKeyHash || !storedRecord.guestKeyHash);
+    const stateChanged = !storedRecord || !sameCloudState_(storedRecord.state, merged);
+
+    if (storedRecord && !accessUpgraded && !stateChanged) {
       return {
         ok: true,
         created: false,
         revision: storedRecord.revision,
+        role: access.role,
         state: storedRecord.state,
         uploadedPhotos: photoResult.uploaded,
       };
     }
-    const merged = storedRecord
-      ? mergeState_(storedRecord.state, photoResult.state)
-      : firstState_(photoResult.state);
-    const revision = storedRecord ? storedRecord.revision + 1 : 1;
+
+    const revision = storedRecord ? storedRecord.revision + (stateChanged ? 1 : 0) : 1;
     merged.revision = Math.max(Number(merged.revision || 0), revision);
-    merged.updatedAt = new Date().toISOString();
-    writeFamily_(book, familyId, revision, keyHash, merged);
+    if (stateChanged) merged.updatedAt = new Date().toISOString();
+    writeFamily_(book, familyId, revision, access, merged);
     writeIndexes_(book, familyId, merged);
     return {
       ok: true,
       created: created,
       revision: revision,
+      role: access.role,
       state: merged,
       uploadedPhotos: photoResult.uploaded,
     };
@@ -76,7 +94,53 @@ function sync_(body) {
   }
 }
 
+function resolveAccess_(record, accessKey) {
+  const keyHash = hash_(accessKey);
+  if (record.keyHash === keyHash) {
+    const hashes = accessHashes_(accessKey);
+    hashes.role = 'chef';
+    return hashes;
+  }
+  if (record.familyKeyHash && record.familyKeyHash === keyHash) {
+    return {
+      role: 'family',
+      keyHash: record.keyHash,
+      familyKeyHash: record.familyKeyHash,
+      guestKeyHash: record.guestKeyHash || hash_(deriveRoleKey_(accessKey, 'guest')),
+    };
+  }
+  if (record.guestKeyHash && record.guestKeyHash === keyHash) {
+    return {
+      role: 'guest',
+      keyHash: record.keyHash,
+      familyKeyHash: record.familyKeyHash,
+      guestKeyHash: record.guestKeyHash,
+    };
+  }
+  throw new Error('家庭码或同步密钥不正确');
+}
+
+function accessHashes_(chefKey) {
+  const familyKey = deriveRoleKey_(chefKey, 'family');
+  const guestKey = deriveRoleKey_(familyKey, 'guest');
+  return {
+    keyHash: hash_(chefKey),
+    familyKeyHash: hash_(familyKey),
+    guestKeyHash: hash_(guestKey),
+  };
+}
+
+function deriveRoleKey_(key, role) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    'jiafan:' + role + ':' + key,
+    Utilities.Charset.UTF_8,
+  );
+  return Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, '').slice(0, 24);
+}
+
 function sameCloudState_(leftValue, rightValue) {
+  if (!leftValue || !rightValue) return false;
   function canonical(value) {
     const state = clone_(value);
     state.deviceId = '';
@@ -87,6 +151,7 @@ function sameCloudState_(leftValue, rightValue) {
     state.history = (state.history || []).sort(function (a, b) { return String(a.id).localeCompare(String(b.id)); });
     if (state.currentRound) {
       state.currentRound.localDishIds = [];
+      state.currentRound.localNote = '';
       state.currentRound.submissions = (state.currentRound.submissions || [])
         .sort(function (a, b) { return String(a.id).localeCompare(String(b.id)); });
     }
@@ -99,56 +164,101 @@ function firstState_(incoming) {
   const state = clone_(incoming);
   state.currentRound.collectorDeviceId = state.currentRound.collectorDeviceId || state.deviceId;
   state.currentRound.localDishIds = [];
+  state.currentRound.localNote = '';
   state.deviceId = '';
   state.memberName = '';
   return state;
 }
 
-function mergeState_(storedValue, incomingValue) {
+function mergeState_(storedValue, incomingValue, role) {
   const stored = clone_(storedValue);
   const incoming = clone_(incomingValue);
-  const incomingDeviceId = incoming.deviceId;
-  const collectorId = stored.currentRound && stored.currentRound.collectorDeviceId;
-  const incomingIsCollector = !collectorId || collectorId === incomingDeviceId;
+  const incomingDeviceId = String(incoming.deviceId || '');
+  const dishes = mergeDishes_(stored.dishes || [], incoming.dishes || [], role);
+  const incomingNewer = String(incoming.updatedAt || '') >= String(stored.updatedAt || '');
 
-  const dishes = {};
-  (stored.dishes || []).forEach(function (dish) { dishes[dish.id] = dish; });
-  (incoming.dishes || []).forEach(function (dish) {
-    const previous = dishes[dish.id];
-    if (!previous || String(dish.updatedAt || '') >= String(previous.updatedAt || '')) dishes[dish.id] = dish;
-  });
-
-  let currentRound = stored.currentRound;
-  if (!currentRound || (incomingIsCollector && String(incoming.currentRound.updatedAt || '') >= String(currentRound.updatedAt || ''))) {
-    currentRound = incoming.currentRound;
+  let currentRound = clone_(stored.currentRound);
+  if (role === 'chef' && incoming.currentRound && (
+    incoming.currentRound.id !== stored.currentRound.id ||
+    String(incoming.currentRound.updatedAt || '') >= String(stored.currentRound.updatedAt || '')
+  )) {
+    currentRound = clone_(incoming.currentRound);
   }
-  currentRound = clone_(currentRound);
+
   if (stored.currentRound && incoming.currentRound && stored.currentRound.id === incoming.currentRound.id) {
-    const submissions = {};
-    (stored.currentRound.submissions || []).forEach(function (item) { submissions[item.id] = item; });
-    (incoming.currentRound.submissions || []).forEach(function (item) {
-      const previous = submissions[item.id];
-      if (!previous || String(item.createdAt || '') >= String(previous.createdAt || '')) submissions[item.id] = item;
-    });
-    currentRound.submissions = Object.keys(submissions).map(function (id) { return submissions[id]; });
+    currentRound.submissions = mergeSubmissions_(
+      stored.currentRound,
+      incoming.currentRound,
+      incomingDeviceId,
+      role,
+      stored.currentRound.status,
+      dishes,
+    );
   }
   currentRound.localDishIds = [];
-  currentRound.collectorDeviceId = currentRound.collectorDeviceId || collectorId || incomingDeviceId;
+  currentRound.localNote = '';
+  currentRound.collectorDeviceId = role === 'chef'
+    ? (currentRound.collectorDeviceId || incomingDeviceId || stored.currentRound.collectorDeviceId)
+    : stored.currentRound.collectorDeviceId;
 
-  const incomingNewer = String(incoming.updatedAt || '') >= String(stored.updatedAt || '');
-  const state = {
+  return {
     schemaVersion: 1,
     householdId: stored.householdId || incoming.householdId,
-    householdName: incomingIsCollector && incomingNewer ? incoming.householdName : stored.householdName,
+    householdName: role === 'chef' && incomingNewer ? incoming.householdName : stored.householdName,
     deviceId: '',
     memberName: '',
-    dishes: Object.keys(dishes).map(function (id) { return dishes[id]; }),
+    dishes: dishes,
     currentRound: currentRound,
-    history: incomingIsCollector && incomingNewer ? (incoming.history || []) : (stored.history || []),
+    history: role === 'chef' && incomingNewer ? (incoming.history || []) : (stored.history || []),
     revision: Math.max(Number(stored.revision || 0), Number(incoming.revision || 0)) + 1,
     updatedAt: new Date().toISOString(),
   };
-  return state;
+}
+
+function mergeDishes_(storedDishes, incomingDishes, role) {
+  const dishes = {};
+  storedDishes.forEach(function (dish) { dishes[dish.id] = dish; });
+  if (role === 'guest') return Object.keys(dishes).map(function (id) { return dishes[id]; });
+
+  incomingDishes.forEach(function (dishValue) {
+    if (!dishValue || !dishValue.id) return;
+    const previous = dishes[dishValue.id];
+    const dish = clone_(dishValue);
+    if (role === 'family') {
+      if (previous && previous.deletedAt) dish.deletedAt = previous.deletedAt;
+      else if (dish.deletedAt) delete dish.deletedAt;
+      if (!previous && dishValue.deletedAt) return;
+    }
+    if (!previous || String(dish.updatedAt || '') >= String(previous.updatedAt || '')) dishes[dish.id] = dish;
+  });
+  return Object.keys(dishes).map(function (id) { return dishes[id]; });
+}
+
+function mergeSubmissions_(storedRound, incomingRound, incomingDeviceId, role, roundStatus, dishes) {
+  const submissions = {};
+  (storedRound.submissions || []).forEach(function (item) { submissions[item.id] = item; });
+  if (roundStatus === 'confirmed' && role !== 'chef') {
+    return Object.keys(submissions).map(function (id) { return submissions[id]; });
+  }
+  const activeDishIds = {};
+  dishes.forEach(function (dish) { if (!dish.deletedAt) activeDishIds[dish.id] = true; });
+  (incomingRound.submissions || []).forEach(function (itemValue) {
+    if (!itemValue || !itemValue.id) return;
+    if (role !== 'chef' && String(itemValue.deviceId || '') !== incomingDeviceId) return;
+    const item = clone_(itemValue);
+    item.deviceId = role === 'chef' ? String(item.deviceId || incomingDeviceId) : incomingDeviceId;
+    item.id = String(storedRound.id) + ':' + item.deviceId;
+    item.member = String(item.member || '家人').trim().slice(0, 12) || '家人';
+    item.dishIds = (item.dishIds || []).filter(function (id) { return activeDishIds[id]; });
+    item.status = 'submitted';
+    item.updatedAt = item.updatedAt || item.createdAt || new Date().toISOString();
+    item.createdAt = item.createdAt || item.updatedAt;
+    const previous = submissions[item.id];
+    const itemTime = String(item.updatedAt || item.createdAt || '');
+    const previousTime = previous && String(previous.updatedAt || previous.createdAt || '');
+    if (!previous || itemTime >= previousTime) submissions[item.id] = item;
+  });
+  return Object.keys(submissions).map(function (id) { return submissions[id]; });
 }
 
 function movePhotosToDrive_(value, familyId) {
@@ -178,24 +288,29 @@ function getPhotoFolder_() {
 function readFamily_(book, familyId) {
   const sheet = book.getSheetByName(STATE_SHEET);
   if (!sheet || sheet.getLastRow() < 2) return null;
-  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues()
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues()
     .filter(function (row) { return cleanId_(row[0]) === familyId; })
     .sort(function (a, b) { return Number(a[4]) - Number(b[4]); });
   if (!rows.length) return null;
   return {
     revision: Number(rows[0][1] || 0),
     keyHash: String(rows[0][3] || ''),
+    familyKeyHash: String(rows[0][6] || ''),
+    guestKeyHash: String(rows[0][7] || ''),
     state: JSON.parse(rows.map(function (row) { return String(row[5] || ''); }).join('')),
   };
 }
 
-function writeFamily_(book, familyId, revision, keyHash, state) {
+function writeFamily_(book, familyId, revision, access, state) {
   const sheet = book.getSheetByName(STATE_SHEET);
   deleteFamilyRows_(sheet, familyId);
   const json = JSON.stringify(state);
   const rows = [];
   for (let offset = 0, index = 0; offset < json.length; offset += CHUNK_SIZE, index += 1) {
-    rows.push([familyId, revision, state.updatedAt, keyHash, index, json.slice(offset, offset + CHUNK_SIZE)]);
+    rows.push([
+      familyId, revision, state.updatedAt, access.keyHash, index, json.slice(offset, offset + CHUNK_SIZE),
+      access.familyKeyHash, access.guestKeyHash,
+    ]);
   }
   if (rows.length) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
 }
@@ -231,11 +346,9 @@ function deleteFamilyRows_(sheet, familyId) {
 
 function ensureSheet_(book, name, headers) {
   const sheet = book.getSheetByName(name) || book.insertSheet(name);
-  if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-    sheet.setFrozenRows(1);
-    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#f5dfd7');
-  }
+  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  sheet.setFrozenRows(1);
+  sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#f5dfd7');
   return sheet;
 }
 

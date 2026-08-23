@@ -34,12 +34,13 @@ import {
 import {
   applyCloudState,
   createFamilyId,
-  createFamilyInviteLink,
   createFamilyKey,
+  createRoleInviteLink,
   loadCloudConfig,
   saveCloudConfig,
   syncWithCloud,
   type CloudConfig,
+  type CloudRole,
 } from "./cloud-sync";
 
 type ViewName = "home" | "library" | "menu" | "archive" | "sync";
@@ -323,6 +324,14 @@ export default function DinnerApp() {
     [dishes, state.currentRound.localDishIds],
   );
 
+  const submittedOrders = useMemo(
+    () => state.currentRound.submissions.filter((submission) => submission.dishIds.length > 0),
+    [state.currentRound.submissions],
+  );
+  const ownSubmission = useMemo(
+    () => state.currentRound.submissions.find((submission) => submission.deviceId === state.deviceId),
+    [state.currentRound.submissions, state.deviceId],
+  );
   const voteRows = useMemo(() => {
     const votes = new Map<string, { dish: Dish; members: string[] }>();
     const addVote = (dishId: string, member: string) => {
@@ -332,14 +341,13 @@ export default function DinnerApp() {
       if (!previous.members.includes(member)) previous.members.push(member);
       votes.set(dishId, previous);
     };
-    state.currentRound.localDishIds.forEach((id) => addVote(id, state.memberName || "我"));
-    state.currentRound.submissions.forEach((submission) =>
+    submittedOrders.forEach((submission) =>
       submission.dishIds.forEach((id) => addVote(id, submission.member)),
     );
     return Array.from(votes.values()).sort(
       (a, b) => b.members.length - a.members.length || a.dish.name.localeCompare(b.dish.name),
     );
-  }, [dishes, state.currentRound.localDishIds, state.currentRound.submissions, state.memberName]);
+  }, [dishes, submittedOrders]);
 
   const suggestedDishIds = useMemo(() => voteRows.map((row) => row.dish.id), [voteRows]);
   const editableFinalDishIds = useMemo(
@@ -350,8 +358,13 @@ export default function DinnerApp() {
     () => editableFinalDishIds.map((id) => dishes.find((dish) => dish.id === id)).filter(Boolean) as Dish[],
     [dishes, editableFinalDishIds],
   );
-  const isCollector =
-    !state.currentRound.collectorDeviceId || state.currentRound.collectorDeviceId === state.deviceId;
+  const cloudRole: CloudRole = cloudConfig.role;
+  const isCollector = cloudConfig.enabled
+    ? cloudRole === "chef"
+    : (!state.currentRound.collectorDeviceId || state.currentRound.collectorDeviceId === state.deviceId);
+  const canEditRecipes = !cloudConfig.enabled || cloudRole === "chef" || cloudRole === "family";
+  const canDeleteRecipes = !cloudConfig.enabled || cloudRole === "chef";
+  const roleLabel = cloudRole === "chef" ? "厨师" : cloudRole === "family" ? "家人" : "点餐者";
   const isEditingFinalMenu = editingFinalMenu && isCollector && state.currentRound.status === "choosing";
 
   const finalDishes = useMemo(
@@ -396,18 +409,14 @@ export default function DinnerApp() {
     stateRef.current = state;
   }, [state]);
 
-  const runCloudSync = useCallback(async (
-    config = cloudConfig,
-    silent = false,
-    claimCollector = false,
-  ) => {
+  const runCloudSync = useCallback(async (config = cloudConfig, silent = false) => {
     if (!config.enabled || cloudSyncingRef.current) return;
     cloudSyncingRef.current = true;
     setCloudStatus("syncing");
     setCloudMessage("正在同步菜库和点餐…");
     try {
       const requestState = stateRef.current;
-      const result = await syncWithCloud(config, requestState, { claimCollector });
+      const result = await syncWithCloud(config, requestState);
       const localChangedWhileSyncing =
         stateRef.current.revision !== requestState.revision ||
         stateRef.current.updatedAt !== requestState.updatedAt;
@@ -418,22 +427,23 @@ export default function DinnerApp() {
           setState(nextState);
         }
       }
+      const nextConfig = { ...config, role: result.role, pullOnly: false };
+      if (JSON.stringify(nextConfig) !== JSON.stringify(config)) {
+        saveCloudConfig(nextConfig);
+        setCloudConfig(nextConfig);
+      }
       setCloudStatus("ok");
       setCloudMessage(
         localChangedWhileSyncing
           ? "本机有新修改，将在下一轮继续同步"
-          : claimCollector
-            ? `本机已成为主手机 · 云端版本 ${result.revision}`
           : result.created
-          ? "家庭云空间已创建，本机数据已经上传"
-          : `已同步 · 云端版本 ${result.revision}${result.uploadedPhotos ? ` · 上传 ${result.uploadedPhotos} 张照片` : ""}`,
+            ? "家庭云空间已创建，本机数据已经上传"
+            : `${result.role === "chef" ? "厨师" : result.role === "family" ? "家人" : "点餐者"}已同步 · 云端版本 ${result.revision}${result.uploadedPhotos ? ` · 上传 ${result.uploadedPhotos} 张照片` : ""}`,
       );
       if (!silent) {
         setToast(
           localChangedWhileSyncing
             ? "修改已保留，正在继续同步"
-            : claimCollector
-              ? "这部手机已经成为主手机"
             : result.created
               ? "Google Sheet 云同步已启用"
               : "云端数据已同步",
@@ -456,6 +466,8 @@ export default function DinnerApp() {
       familyKey: cloudConfig.familyKey.trim(),
       scriptUrl: cloudConfig.scriptUrl.trim(),
       enabled: true,
+      role: "chef" as const,
+      pullOnly: false,
     };
     saveCloudConfig(nextConfig);
     setCloudConfig(nextConfig);
@@ -470,29 +482,41 @@ export default function DinnerApp() {
     setCloudMessage("已停止云同步，本机数据仍然保留");
   };
 
-  const shareCloudInvite = async () => {
+  const shareCloudInvite = async (role: "family" | "guest") => {
     try {
-      const url = createFamilyInviteLink(cloudConfig);
+      const url = await createRoleInviteLink(cloudConfig, role);
+      const isFamily = role === "family";
       if (navigator.share) {
         await navigator.share({
-          title: "加入咱家开饭",
-          text: "点开链接即可加入家庭菜库，不需要手动填写同步信息。",
+          title: isFamily ? "加入咱家菜库" : "来咱家点菜",
+          text: isFamily
+            ? "点开链接即可作为家人加入，可以点菜和编辑菜谱。"
+            : "点开链接即可看菜单、查看大家点了什么并直接下单。",
           url,
         });
-        setToast("家庭邀请链接已经准备好");
+        setToast(isFamily ? "家人编辑链接已经准备好" : "点餐链接已经准备好");
       } else {
         await navigator.clipboard.writeText(url);
-        setToast("家庭邀请链接已复制");
+        setToast(isFamily ? "家人编辑链接已复制" : "点餐链接已复制");
       }
     } catch (error) {
       if ((error as Error).name !== "AbortError") setToast("邀请链接分享失败，请再试一次");
     }
   };
 
-  const claimCloudCollector = () => {
-    if (cloudStatus === "syncing") return;
-    if (!window.confirm("将这部手机设为主手机？接管后，本机可以汇总点餐并确认最终菜单。")) return;
-    void runCloudSync(cloudConfig, false, true);
+  const showCloudInviteQr = async (role: "family" | "guest") => {
+    try {
+      const url = await createRoleInviteLink(cloudConfig, role);
+      const isFamily = role === "family";
+      await showQr(
+        isFamily ? "邀请家人编辑菜谱" : "扫码点菜",
+        isFamily ? "只发给家人；扫码后可以点菜和编辑菜谱" : "扫码即可看菜单、查看全桌已点并下单",
+        url,
+        isFamily ? "家人编辑邀请.png" : "咱家点餐码.png",
+      );
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "邀请二维码生成失败");
+    }
   };
 
   useEffect(() => {
@@ -568,9 +592,19 @@ export default function DinnerApp() {
     [updateState],
   );
 
-  const openNewDish = () => setEditor({ ...blankDraft });
+  const openNewDish = () => {
+    if (!canEditRecipes) {
+      setToast("点餐者不能修改家庭菜谱");
+      return;
+    }
+    setEditor({ ...blankDraft });
+  };
 
   const openDishEditor = (dish: Dish) => {
+    if (!canEditRecipes) {
+      setToast("点餐者只能查看菜谱和点菜");
+      return;
+    }
     setEditor({
       id: dish.id,
       name: dish.name,
@@ -590,6 +624,11 @@ export default function DinnerApp() {
 
   const saveDish = (event: FormEvent) => {
     event.preventDefault();
+    if (!canEditRecipes) {
+      setEditor(null);
+      setToast("当前身份不能编辑菜谱");
+      return;
+    }
     if (!editor || !editor.name.trim()) {
       setToast("先给这道菜起个名字");
       return;
@@ -638,6 +677,10 @@ export default function DinnerApp() {
   };
 
   const deleteDish = (dish: Dish) => {
+    if (!canDeleteRecipes) {
+      setToast("只有厨师可以删除菜品");
+      return;
+    }
     if (!window.confirm(`确定把“${dish.name}”移出菜库吗？备份同步时仍可识别这次删除。`)) return;
     const now = new Date().toISOString();
     updateState((current) =>
@@ -717,6 +760,43 @@ export default function DinnerApp() {
     );
   };
 
+  const inviteToOrder = () => {
+    if (cloudConfig.enabled) void showCloudInviteQr("guest");
+    else showInviteQr();
+  };
+
+  const submitOrder = () => {
+    if (!chosenDishes.length) {
+      setToast("先选几道想吃的菜");
+      return;
+    }
+    const now = new Date().toISOString();
+    const submission: OrderSubmission = {
+      id: `${state.currentRound.id}:${state.deviceId}`,
+      deviceId: state.deviceId,
+      member: state.memberName.trim() || "家人",
+      dishIds: chosenDishes.map((dish) => dish.id),
+      note: state.currentRound.localNote || "",
+      createdAt: ownSubmission?.createdAt || now,
+      updatedAt: now,
+      status: "submitted",
+    };
+    updateState((current) => {
+      const exists = current.currentRound.submissions.some((item) => item.deviceId === current.deviceId);
+      return bumpState(current, {
+        currentRound: {
+          ...current.currentRound,
+          submissions: exists
+            ? current.currentRound.submissions.map((item) => item.deviceId === current.deviceId ? submission : item)
+            : [...current.currentRound.submissions, submission],
+          updatedAt: now,
+        },
+      });
+    });
+    setToast(ownSubmission ? "点菜单已更新" : "下单成功，厨师马上能看到");
+    if (cloudConfig.enabled) window.setTimeout(() => void runCloudSync(cloudConfig, true), 0);
+  };
+
   const showOrderQr = () => {
     if (!chosenDishes.length) {
       setToast("先选几道想吃的菜");
@@ -728,8 +808,10 @@ export default function DinnerApp() {
       deviceId: state.deviceId,
       member: state.memberName.trim() || "家人",
       dishIds: chosenDishes.map((dish) => dish.id),
-      note: state.currentRound.note,
+      note: state.currentRound.localNote || "",
       createdAt,
+      updatedAt: createdAt,
+      status: "submitted",
     };
     const payload: OrderPayload = {
       type: "jiafan-order",
@@ -841,6 +923,7 @@ export default function DinnerApp() {
               status: "choosing",
               collectorDeviceId: payload.collectorDeviceId,
               localDishIds: [],
+              localNote: "",
               submissions: [],
               menuEdited: false,
               finalDishIds: [],
@@ -1228,6 +1311,10 @@ export default function DinnerApp() {
   };
 
   const reuseArchivedMenu = (round: AppState["history"][number]) => {
+    if (!isCollector) {
+      setToast("只有厨师可以重新发起这份菜单");
+      return;
+    }
     if (!window.confirm(`再点“${round.title}”的菜单？会带入当时确认的菜，方便再调整。`)) return;
     const now = new Date().toISOString();
     updateState((current) => {
@@ -1249,6 +1336,7 @@ export default function DinnerApp() {
           status: "choosing",
           collectorDeviceId: current.deviceId,
           localDishIds: usableDishIds,
+          localNote: "",
           submissions: [],
           menuEdited: false,
           finalDishIds: [],
@@ -1263,6 +1351,10 @@ export default function DinnerApp() {
   };
 
   const clearArchivedMenu = (round: AppState["history"][number]) => {
+    if (!isCollector) {
+      setToast("只有厨师可以清除归档");
+      return;
+    }
     if (!window.confirm(`清除“${round.title}”这条归档记录？菜库和菜谱不会受影响。`)) return;
     updateState((current) =>
       bumpState(current, {
@@ -1273,6 +1365,10 @@ export default function DinnerApp() {
   };
 
   const startNewRound = () => {
+    if (!isCollector) {
+      setToast("请等厨师开始新一轮点餐");
+      return;
+    }
     if (!window.confirm("开始新一轮点菜？当前菜单会保存在历史记录中。")) return;
     const now = new Date().toISOString();
     updateState((current) =>
@@ -1285,6 +1381,7 @@ export default function DinnerApp() {
           status: "choosing",
           collectorDeviceId: current.deviceId,
           localDishIds: [],
+          localNote: "",
           submissions: [],
           menuEdited: false,
           finalDishIds: [],
@@ -1339,7 +1436,7 @@ export default function DinnerApp() {
           </button>
           <button className="local-pill" onClick={() => setView("sync")}> 
             <span className="status-dot" aria-hidden="true" />
-            {cloudConfig.enabled ? cloudStatus === "syncing" ? "同步中" : cloudStatus === "error" ? "同步待重试" : "家庭云同步" : "本机保存"}
+            {cloudConfig.enabled ? cloudStatus === "syncing" ? "同步中" : cloudStatus === "error" ? "同步待重试" : `云同步 · ${roleLabel}` : "本机保存"}
           </button>
         </header>
 
@@ -1415,16 +1512,24 @@ export default function DinnerApp() {
 
               {isCollector && (
                 <div className="home-actions">
-                  <button className="soft-action" onClick={showInviteQr}>
+                  <button className="soft-action" onClick={inviteToOrder}>
                     <span aria-hidden="true">⌁</span>
-                    <strong>邀请家人</strong>
-                    <small>扫码加入这轮点餐</small>
+                    <strong>{cloudConfig.enabled ? "扫码点菜" : "邀请家人"}</strong>
+                    <small>{cloudConfig.enabled ? "像店里一样扫码下单" : "扫码加入这轮点餐"}</small>
                   </button>
-                  <button className="soft-action" onClick={() => setScannerOpen(true)}>
-                    <span aria-hidden="true">▦</span>
-                    <strong>扫码收单</strong>
-                    <small>面对面汇总想吃的菜</small>
-                  </button>
+                  {cloudConfig.enabled ? (
+                    <button className="soft-action" onClick={() => void shareCloudInvite("guest")}>
+                      <span aria-hidden="true">↗</span>
+                      <strong>发送点餐链接</strong>
+                      <small>家人点开就能点菜</small>
+                    </button>
+                  ) : (
+                    <button className="soft-action" onClick={() => setScannerOpen(true)}>
+                      <span aria-hidden="true">▦</span>
+                      <strong>扫码收单</strong>
+                      <small>面对面汇总想吃的菜</small>
+                    </button>
+                  )}
                 </div>
               )}
             </section>
@@ -1447,11 +1552,11 @@ export default function DinnerApp() {
                   >
                     完成调整
                   </button>
-                ) : (
+                ) : canEditRecipes ? (
                   <button className="round-add" onClick={openNewDish} aria-label="新增菜品">
                     +
                   </button>
-                )}
+                ) : <span className="role-badge">{roleLabel}模式</span>}
               </div>
 
               {isEditingFinalMenu && (
@@ -1519,10 +1624,12 @@ export default function DinnerApp() {
                 <EmptyState emoji="🥬" title="没有找到这道菜" text="换个关键词，或者把它加入咱家菜库。" />
               )}
 
-              <button className="floating-add" onClick={openNewDish}>
-                <span aria-hidden="true">＋</span>
-                记一道新菜
-              </button>
+              {canEditRecipes && (
+                <button className="floating-add" onClick={openNewDish}>
+                  <span aria-hidden="true">＋</span>
+                  记一道新菜
+                </button>
+              )}
             </section>
           )}
 
@@ -1533,9 +1640,7 @@ export default function DinnerApp() {
                   <span className="section-kicker">{formatDay(state.currentRound.date)}</span>
                   <h1>{state.currentRound.status === "confirmed" ? "今晚开饭" : "今日点餐"}</h1>
                 </div>
-                <button className="subtle-button" onClick={startNewRound}>
-                  新一轮
-                </button>
+                {isCollector && <button className="subtle-button" onClick={startNewRound}>新一轮</button>}
               </div>
 
               {state.currentRound.status === "confirmed" ? (
@@ -1629,13 +1734,13 @@ export default function DinnerApp() {
                   <label className="note-box">
                     <span>口味备注</span>
                     <input
-                      value={state.currentRound.note}
+                      value={state.currentRound.localNote || ""}
                       onChange={(event) =>
                         updateState((current) =>
                           bumpState(current, {
                             currentRound: {
                               ...current.currentRound,
-                              note: event.target.value,
+                              localNote: event.target.value,
                               updatedAt: new Date().toISOString(),
                             },
                           }),
@@ -1645,26 +1750,65 @@ export default function DinnerApp() {
                     />
                   </label>
 
-                  <button className="primary-button full-button" onClick={showOrderQr}>
-                    <span aria-hidden="true">▦</span>
-                    生成我的点菜单二维码
+                  <button className="primary-button full-button" onClick={cloudConfig.enabled ? submitOrder : showOrderQr}>
+                    <span aria-hidden="true">{cloudConfig.enabled ? "✓" : "▦"}</span>
+                    {cloudConfig.enabled
+                      ? ownSubmission ? "更新我的点菜单" : "提交点菜单"
+                      : "生成我的点菜单二维码"}
                   </button>
+
+                  <div className="divider-label"><span>全桌已经点了什么</span></div>
+                  {voteRows.length ? (
+                    <>
+                      <div className="section-heading compact-heading votes-heading">
+                        <div>
+                          <span className="section-kicker">实时点餐看板</span>
+                          <h2>{submittedOrders.length} 人已下单 · {voteRows.length} 道菜</h2>
+                        </div>
+                      </div>
+                      <div className="vote-list family-order-board">
+                        {voteRows.map(({ dish, members }) => (
+                          <div className="vote-row" key={dish.id}>
+                            <DishVisual dish={dish} compact />
+                            <span>
+                              <strong>{dish.name}</strong>
+                              <small>{members.join("、")}想吃</small>
+                            </span>
+                            <b>{members.length}人</b>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="waiting-card">
+                      <span aria-hidden="true">🥢</span>
+                      <p>还没有人提交点菜单。下单后，全家几秒内都能在这里看到。</p>
+                    </div>
+                  )}
 
                   {isCollector ? (
                     <>
                       <div className="divider-label"><span>主手机收单区</span></div>
 
                       <div className="collect-actions">
-                        <button onClick={showInviteQr}>
+                        <button onClick={inviteToOrder}>
                           <span aria-hidden="true">⌁</span>
                           <strong>邀请点菜</strong>
-                          <small>先让家人扫描</small>
+                          <small>{cloudConfig.enabled ? "扫码或点链接" : "先让家人扫描"}</small>
                         </button>
-                        <button onClick={() => setScannerOpen(true)}>
-                          <span aria-hidden="true">▦</span>
-                          <strong>扫码收单</strong>
-                          <small>再收每个人的选择</small>
-                        </button>
+                        {cloudConfig.enabled ? (
+                          <button onClick={() => void shareCloudInvite("guest")}>
+                            <span aria-hidden="true">↗</span>
+                            <strong>发送点餐链接</strong>
+                            <small>不用填写同步信息</small>
+                          </button>
+                        ) : (
+                          <button onClick={() => setScannerOpen(true)}>
+                            <span aria-hidden="true">▦</span>
+                            <strong>扫码收单</strong>
+                            <small>再收每个人的选择</small>
+                          </button>
+                        )}
                       </div>
 
                       <div className="section-heading compact-heading votes-heading">
@@ -1703,44 +1847,14 @@ export default function DinnerApp() {
                         </div>
                       )}
 
-                      {voteRows.length ? (
-                        <>
-                          <div className="section-heading compact-heading votes-heading">
-                            <div>
-                              <span className="section-kicker">全家投票</span>
-                              <h2>收到 {state.currentRound.submissions.length} 份点菜单</h2>
-                            </div>
-                          </div>
-                          <div className="vote-list">
-                            {voteRows.map(({ dish, members }) => {
-                              const included = editableFinalDishIds.includes(dish.id);
-                              return (
-                                <button
-                                  className={included ? "vote-row" : "vote-row vote-row--muted"}
-                                  key={dish.id}
-                                  onClick={() => toggleFinalDish(dish.id)}
-                                >
-                                  <DishVisual dish={dish} compact />
-                                  <span>
-                                    <strong>{dish.name}</strong>
-                                    <small>{members.join("、")}想吃</small>
-                                  </span>
-                                  <b>{included ? "已加入" : "加回"}</b>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </>
-                      ) : null}
-
                       <button className="primary-button full-button confirm-button" onClick={confirmMenu}>
                         确认今晚菜单
                       </button>
                     </>
                   ) : (
                     <div className="waiting-card collector-waiting-card">
-                      <span aria-hidden="true">⌁</span>
-                      <p>主手机正在收单和调整菜单；确认后会出示最终菜单二维码给大家扫码。</p>
+                      <span aria-hidden="true">👨‍🍳</span>
+                      <p>厨师会根据全桌点单整理最终菜单；确认后这里会自动显示今晚要做的菜。</p>
                     </div>
                   )}
                 </>
@@ -1774,10 +1888,12 @@ export default function DinnerApp() {
                             : "菜库中对应的菜已被移除"}
                         </p>
                         {round.note && <small>备注：{round.note}</small>}
-                        <div className="archive-actions">
-                          <button className="secondary-button" onClick={() => reuseArchivedMenu(round)}>再次点这桌</button>
-                          <button className="ghost-button" onClick={() => clearArchivedMenu(round)}>清除记录</button>
-                        </div>
+                        {isCollector && (
+                          <div className="archive-actions">
+                            <button className="secondary-button" onClick={() => reuseArchivedMenu(round)}>再次点这桌</button>
+                            <button className="ghost-button" onClick={() => clearArchivedMenu(round)}>清除记录</button>
+                          </div>
+                        )}
                       </article>
                     );
                   })}
@@ -1813,36 +1929,45 @@ export default function DinnerApp() {
                 <div className={`cloud-card cloud-card--${cloudStatus}`}>
                   <div className="cloud-status-line">
                     <span aria-hidden="true">☁</span>
-                    <div><strong>{cloudConfig.enabled ? "已配置家庭云空间" : "等待配置"}</strong><small>{cloudMessage}</small></div>
+                    <div><strong>{cloudConfig.enabled ? `${roleLabel}身份已连接` : "等待配置"}</strong><small>{cloudMessage}</small></div>
                   </div>
-                  <label><span>Apps Script 地址</span><input value={cloudConfig.scriptUrl} onChange={(event) => setCloudConfig({ ...cloudConfig, scriptUrl: event.target.value })} placeholder="https://script.google.com/macros/s/…/exec" /></label>
-                  <div className="cloud-two-columns">
-                    <label><span>家庭码</span><input value={cloudConfig.familyId} maxLength={12} onChange={(event) => setCloudConfig({ ...cloudConfig, familyId: event.target.value.toUpperCase() })} placeholder="例如 JIA123" /></label>
-                    <label><span>同步密钥</span><input value={cloudConfig.familyKey} onChange={(event) => setCloudConfig({ ...cloudConfig, familyKey: event.target.value })} placeholder="家人共用" /></label>
-                  </div>
-                  {!cloudConfig.familyId && !cloudConfig.familyKey && (
-                    <button
-                      className="cloud-generate-button"
-                      onClick={() => setCloudConfig({ ...cloudConfig, familyId: createFamilyId(), familyKey: createFamilyKey() })}
-                    >
-                      自动生成家庭码和密钥
-                    </button>
+                  {!cloudConfig.enabled ? (
+                    <>
+                      <label><span>Apps Script 地址</span><input value={cloudConfig.scriptUrl} onChange={(event) => setCloudConfig({ ...cloudConfig, scriptUrl: event.target.value })} placeholder="https://script.google.com/macros/s/…/exec" /></label>
+                      <div className="cloud-two-columns">
+                        <label><span>家庭码</span><input value={cloudConfig.familyId} maxLength={12} onChange={(event) => setCloudConfig({ ...cloudConfig, familyId: event.target.value.toUpperCase() })} placeholder="例如 JIA123" /></label>
+                        <label><span>厨师密钥</span><input value={cloudConfig.familyKey} onChange={(event) => setCloudConfig({ ...cloudConfig, familyKey: event.target.value })} placeholder="仅厨师保存" /></label>
+                      </div>
+                      {!cloudConfig.familyId && !cloudConfig.familyKey && (
+                        <button
+                          className="cloud-generate-button"
+                          onClick={() => setCloudConfig({ ...cloudConfig, familyId: createFamilyId(), familyKey: createFamilyKey() })}
+                        >
+                          自动生成家庭码和厨师密钥
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <div className="role-summary">
+                      <span>{cloudRole === "chef" ? "👨‍🍳" : cloudRole === "family" ? "🏠" : "🥢"}</span>
+                      <div><strong>{roleLabel}</strong><small>{cloudRole === "chef" ? "管理菜谱、收单和确认菜单" : cloudRole === "family" ? "点菜并新增、编辑菜谱" : "查看全桌点单并提交自己的菜"}</small></div>
+                    </div>
                   )}
                   <div className="cloud-actions">
                     <button className="primary-button" onClick={connectCloud}>{cloudConfig.enabled ? "立即同步" : "连接并迁移本机数据"}</button>
-                    {cloudConfig.enabled && (
-                      <button className="secondary-button" onClick={() => void shareCloudInvite()}>
-                        分享家庭邀请链接
+                    {cloudConfig.enabled && cloudRole !== "guest" && (
+                      <button className="secondary-button" onClick={() => void shareCloudInvite("guest")}>
+                        分享点餐链接
                       </button>
                     )}
-                    {cloudConfig.enabled && !isCollector && (
-                      <button className="secondary-button" disabled={cloudStatus === "syncing"} onClick={claimCloudCollector}>
-                        将本机设为主手机
+                    {cloudConfig.enabled && cloudRole === "chef" && (
+                      <button className="secondary-button" onClick={() => void shareCloudInvite("family")}>
+                        邀请家人编辑
                       </button>
                     )}
                     {cloudConfig.enabled && <button className="ghost-button" onClick={disconnectCloud}>暂停同步</button>}
                   </div>
-                  <p>首次连接会把本机现有菜库和照片迁移到云端；分享家庭邀请链接后，家人点开即可自动加入。邀请链接包含同步密钥，只发给家人。</p>
+                  <p>{cloudConfig.enabled ? "点餐链接只能下单；家人编辑链接可以修改菜谱；厨师权限不会包含在任何分享链接里。" : "首次由厨师连接会迁移现有菜库和照片；之后通过不同邀请链接分配权限。"}</p>
                 </div>
               </div>
 
@@ -1852,20 +1977,34 @@ export default function DinnerApp() {
                   <div><strong>面对面二维码</strong><small>点餐、菜谱和最终菜单</small></div>
                 </div>
                 <div className="sync-grid">
-                  <button className="sync-action-card sync-action-card--warm" onClick={showInviteQr}>
+                  <button className="sync-action-card sync-action-card--warm" onClick={cloudConfig.enabled ? () => void showCloudInviteQr("guest") : showInviteQr}>
                     <span aria-hidden="true">⌁</span>
-                    <strong>邀请点菜</strong>
-                    <small>创建这一轮的邀请二维码</small>
+                    <strong>{cloudConfig.enabled ? "生成点餐二维码" : "邀请点菜"}</strong>
+                    <small>{cloudConfig.enabled ? "扫码即可看菜单和下单" : "创建这一轮的邀请二维码"}</small>
                   </button>
-                  <button className="sync-action-card" onClick={() => setScannerOpen(true)}>
-                    <span aria-hidden="true">▦</span>
-                    <strong>扫描二维码</strong>
-                    <small>接收邀请、菜谱或点菜单</small>
-                  </button>
+                  {cloudConfig.enabled && cloudRole === "chef" ? (
+                    <button className="sync-action-card" onClick={() => void showCloudInviteQr("family")}>
+                      <span aria-hidden="true">🏠</span>
+                      <strong>家人编辑二维码</strong>
+                      <small>只给可以维护菜谱的家人</small>
+                    </button>
+                  ) : cloudConfig.enabled && cloudRole === "guest" ? (
+                    <button className="sync-action-card" onClick={() => void shareCloudInvite("guest")}>
+                      <span aria-hidden="true">↗</span>
+                      <strong>转发点餐链接</strong>
+                      <small>邀请同桌的人一起点菜</small>
+                    </button>
+                  ) : (
+                    <button className="sync-action-card" onClick={() => setScannerOpen(true)}>
+                      <span aria-hidden="true">▦</span>
+                      <strong>扫描离线二维码</strong>
+                      <small>接收菜谱或离线点菜单</small>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="sync-section">
+              {canEditRecipes && <div className="sync-section">
                 <div className="sync-title">
                   <span>03</span>
                   <div><strong>完整菜库同步</strong><small>包含压缩照片与所有做法</small></div>
@@ -1894,7 +2033,7 @@ export default function DinnerApp() {
                   accept=".zip,.json,application/zip,application/json"
                   onChange={readImportFile}
                 />
-              </div>
+              </div>}
 
               <div className="sync-section">
                 <div className="sync-title">
@@ -1928,8 +2067,9 @@ export default function DinnerApp() {
                   <input
                     value={state.householdName}
                     maxLength={16}
+                    readOnly={cloudConfig.enabled && !isCollector}
                     onChange={(event) =>
-                      updateState((current) => bumpState(current, { householdName: event.target.value }))
+                      isCollector && updateState((current) => bumpState(current, { householdName: event.target.value }))
                     }
                   />
                 </label>
@@ -2028,8 +2168,8 @@ export default function DinnerApp() {
           {selectedDish.note && <div className="family-note"><span aria-hidden="true">♥</span><p><strong>咱家小贴士</strong>{selectedDish.note}</p></div>}
           <div className="recipe-actions">
             <button onClick={() => showDishQr(selectedDish)}>菜谱二维码</button>
-            <button onClick={() => openDishEditor(selectedDish)}>编辑菜谱</button>
-            <button className="danger-text" onClick={() => deleteDish(selectedDish)}>删除</button>
+            {canEditRecipes && <button onClick={() => openDishEditor(selectedDish)}>编辑菜谱</button>}
+            {canDeleteRecipes && <button className="danger-text" onClick={() => deleteDish(selectedDish)}>删除</button>}
           </div>
         </Sheet>
       )}

@@ -355,6 +355,7 @@ textarea:focus-visible {
 
 .section-heading h2 { font-size: 25px; }
 .page-title-row h1 { font-size: clamp(34px, 5vw, 46px); }
+.role-badge { background: var(--leaf-soft); border-radius: 999px; color: var(--leaf); font-size: 10px; font-weight: 800; padding: 8px 11px; }
 
 .text-button,
 .subtle-button {
@@ -861,6 +862,8 @@ textarea:focus-visible {
 .vote-row strong { display: block; font-size: 14px; }
 .vote-row small { color: var(--muted); display: block; font-size: 10px; margin-top: 4px; }
 .vote-row > b { background: var(--tomato-soft); border-radius: 999px; color: var(--tomato-dark); font-size: 11px; padding: 7px 9px; }
+.family-order-board { margin-bottom: 22px; }
+.family-order-board .vote-row { cursor: default; }
 
 .waiting-card { align-items: center; background: var(--cream); border: 1px dashed rgba(89, 74, 58, 0.2); border-radius: 17px; color: var(--muted); display: flex; gap: 13px; padding: 18px; }
 .waiting-card span { color: var(--tomato); font-size: 25px; }
@@ -909,9 +912,13 @@ textarea:focus-visible {
 .cloud-card input:focus { border-color: var(--tomato); }
 .cloud-two-columns { display: grid; gap: 10px; grid-template-columns: 0.8fr 1.2fr; }
 .cloud-generate-button { background: var(--tomato-soft); border-radius: 11px; color: var(--tomato-dark); font-size: 11px; font-weight: 800; min-height: 40px; }
-.cloud-actions { display: flex; gap: 9px; }
+.cloud-actions { display: flex; flex-wrap: wrap; gap: 9px; }
 .cloud-actions > * { flex: 1; min-height: 44px; }
 .cloud-card > p { color: var(--muted); font-size: 9px; line-height: 1.55; margin: -2px 0 0; }
+.role-summary { align-items: center; background: var(--cream); border-radius: 14px; display: grid; gap: 11px; grid-template-columns: 42px 1fr; padding: 12px; }
+.role-summary > span { align-items: center; background: white; border-radius: 12px; display: flex; font-size: 22px; height: 42px; justify-content: center; }
+.role-summary strong { display: block; font-size: 13px; }
+.role-summary small { color: var(--muted); display: block; font-size: 10px; line-height: 1.5; margin-top: 2px; }
 
 .sync-grid {
   display: grid;
