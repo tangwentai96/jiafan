@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   root: "mobile-web",
   base: "./",
+  publicDir: "../public",
   plugins: [react()],
   build: {
     outDir: "../dist-mobile",
@@ -11,4 +12,3 @@ export default defineConfig({
     sourcemap: false,
   },
 });
-

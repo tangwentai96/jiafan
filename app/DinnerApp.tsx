@@ -31,6 +31,15 @@ import {
   savePreviousState,
   validateImportedState,
 } from "./local-store";
+import {
+  applyCloudState,
+  createFamilyId,
+  createFamilyKey,
+  loadCloudConfig,
+  saveCloudConfig,
+  syncWithCloud,
+  type CloudConfig,
+} from "./cloud-sync";
 
 type ViewName = "home" | "library" | "menu" | "archive" | "sync";
 
@@ -293,10 +302,15 @@ export default function DinnerApp() {
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
   const [installHelpOpen, setInstallHelpOpen] = useState(false);
   const [editingFinalMenu, setEditingFinalMenu] = useState(false);
+  const [cloudConfig, setCloudConfig] = useState<CloudConfig>(() => loadCloudConfig());
+  const [cloudStatus, setCloudStatus] = useState<"off" | "syncing" | "ok" | "error">("off");
+  const [cloudMessage, setCloudMessage] = useState("尚未连接 Google Sheet");
   const [deferredInstall, setDeferredInstall] = useState<Event | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const qrImageInputRef = useRef<HTMLInputElement>(null);
+  const cloudSyncingRef = useRef(false);
+  const stateRef = useRef(state);
 
   const dishes = useMemo(() => activeDishes(state), [state]);
   const selectedDish = useMemo(
@@ -378,6 +392,70 @@ export default function DinnerApp() {
   }, [ready, state]);
 
   useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  const runCloudSync = useCallback(async (config = cloudConfig, silent = false) => {
+    if (!config.enabled || cloudSyncingRef.current) return;
+    cloudSyncingRef.current = true;
+    setCloudStatus("syncing");
+    setCloudMessage("正在同步菜库和点餐…");
+    try {
+      const result = await syncWithCloud(config, stateRef.current);
+      const nextState = applyCloudState(stateRef.current, result.state);
+      if (JSON.stringify(nextState) !== JSON.stringify(stateRef.current)) {
+        stateRef.current = nextState;
+        setState(nextState);
+      }
+      setCloudStatus("ok");
+      setCloudMessage(
+        result.created
+          ? "家庭云空间已创建，本机数据已经上传"
+          : `已同步 · 云端版本 ${result.revision}${result.uploadedPhotos ? ` · 上传 ${result.uploadedPhotos} 张照片` : ""}`,
+      );
+      if (!silent) setToast(result.created ? "Google Sheet 云同步已启用" : "云端数据已同步");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "同步失败，请稍后重试";
+      setCloudStatus("error");
+      setCloudMessage(message);
+      if (!silent) setToast(message);
+    } finally {
+      cloudSyncingRef.current = false;
+    }
+  }, [cloudConfig]);
+
+  const connectCloud = () => {
+    const nextConfig = {
+      ...cloudConfig,
+      familyId: cloudConfig.familyId.trim().toUpperCase(),
+      familyKey: cloudConfig.familyKey.trim(),
+      scriptUrl: cloudConfig.scriptUrl.trim(),
+      enabled: true,
+    };
+    saveCloudConfig(nextConfig);
+    setCloudConfig(nextConfig);
+    void runCloudSync(nextConfig);
+  };
+
+  const disconnectCloud = () => {
+    const nextConfig = { ...cloudConfig, enabled: false };
+    saveCloudConfig(nextConfig);
+    setCloudConfig(nextConfig);
+    setCloudStatus("off");
+    setCloudMessage("已停止云同步，本机数据仍然保留");
+  };
+
+  useEffect(() => {
+    if (!ready || !cloudConfig.enabled) return;
+    const first = window.setTimeout(() => void runCloudSync(cloudConfig, true), 800);
+    const interval = window.setInterval(() => void runCloudSync(cloudConfig, true), 5000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(interval);
+    };
+  }, [cloudConfig, ready, runCloudSync]);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(""), 2600);
     return () => window.clearTimeout(timer);
@@ -385,7 +463,7 @@ export default function DinnerApp() {
 
   useEffect(() => {
     if (!isNativeApp && "serviceWorker" in navigator) {
-      void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+      void navigator.serviceWorker.register(new URL("sw.js", document.baseURI).toString()).catch(() => undefined);
     }
     const handler = (event: Event) => {
       event.preventDefault();
@@ -1201,12 +1279,12 @@ export default function DinnerApp() {
             </span>
             <span>
               <strong>咱家开饭</strong>
-              <small>{state.householdName}的离线菜库</small>
+              <small>{state.householdName}的家庭菜库</small>
             </span>
           </button>
           <button className="local-pill" onClick={() => setView("sync")}> 
             <span className="status-dot" aria-hidden="true" />
-            本机保存
+            {cloudConfig.enabled ? cloudStatus === "syncing" ? "同步中" : cloudStatus === "error" ? "同步待重试" : "家庭云同步" : "本机保存"}
           </button>
         </header>
 
@@ -1659,7 +1737,7 @@ export default function DinnerApp() {
             <section className="view-panel sync-view" aria-label="同步与备份">
               <div className="page-title-row">
                 <div>
-                  <span className="section-kicker">无需账号与服务器</span>
+                  <span className="section-kicker">本地可用 · 可选家庭云同步</span>
                   <h1>同步与备份</h1>
                 </div>
               </div>
@@ -1667,14 +1745,45 @@ export default function DinnerApp() {
               <div className="privacy-card">
                 <span className="privacy-lock" aria-hidden="true">⌂</span>
                 <div>
-                  <strong>菜谱只在你的手机里</strong>
-                  <p>照片、做法和点餐记录不会上传；需要换机或分享时，由你主动导出。</p>
+                  <strong>{cloudConfig.enabled ? "家庭云同步已开启" : "默认仍保存在本机"}</strong>
+                  <p>{cloudConfig.enabled ? "菜谱、压缩照片和点餐会同步到你自己的 Google Sheet 与 Drive。" : "连接 Google Sheet 前，照片、做法和点餐仍只保存在这台设备。"}</p>
                 </div>
               </div>
 
               <div className="sync-section">
                 <div className="sync-title">
                   <span>01</span>
+                  <div><strong>Google Sheet 家庭同步</strong><small>几秒内同步菜库、照片和点餐</small></div>
+                </div>
+                <div className={`cloud-card cloud-card--${cloudStatus}`}>
+                  <div className="cloud-status-line">
+                    <span aria-hidden="true">☁</span>
+                    <div><strong>{cloudConfig.enabled ? "已配置家庭云空间" : "等待配置"}</strong><small>{cloudMessage}</small></div>
+                  </div>
+                  <label><span>Apps Script 地址</span><input value={cloudConfig.scriptUrl} onChange={(event) => setCloudConfig({ ...cloudConfig, scriptUrl: event.target.value })} placeholder="https://script.google.com/macros/s/…/exec" /></label>
+                  <div className="cloud-two-columns">
+                    <label><span>家庭码</span><input value={cloudConfig.familyId} maxLength={12} onChange={(event) => setCloudConfig({ ...cloudConfig, familyId: event.target.value.toUpperCase() })} placeholder="例如 JIA123" /></label>
+                    <label><span>同步密钥</span><input value={cloudConfig.familyKey} onChange={(event) => setCloudConfig({ ...cloudConfig, familyKey: event.target.value })} placeholder="家人共用" /></label>
+                  </div>
+                  {!cloudConfig.familyId && !cloudConfig.familyKey && (
+                    <button
+                      className="cloud-generate-button"
+                      onClick={() => setCloudConfig({ ...cloudConfig, familyId: createFamilyId(), familyKey: createFamilyKey() })}
+                    >
+                      自动生成家庭码和密钥
+                    </button>
+                  )}
+                  <div className="cloud-actions">
+                    <button className="primary-button" onClick={connectCloud}>{cloudConfig.enabled ? "立即同步" : "连接并迁移本机数据"}</button>
+                    {cloudConfig.enabled && <button className="ghost-button" onClick={disconnectCloud}>暂停同步</button>}
+                  </div>
+                  <p>首次连接会把本机现有菜库和照片迁移到云端；其他手机填写同样三项即可加入。</p>
+                </div>
+              </div>
+
+              <div className="sync-section">
+                <div className="sync-title">
+                  <span>02</span>
                   <div><strong>面对面二维码</strong><small>点餐、菜谱和最终菜单</small></div>
                 </div>
                 <div className="sync-grid">
@@ -1693,7 +1802,7 @@ export default function DinnerApp() {
 
               <div className="sync-section">
                 <div className="sync-title">
-                  <span>02</span>
+                  <span>03</span>
                   <div><strong>完整菜库同步</strong><small>包含压缩照片与所有做法</small></div>
                 </div>
                 <div className="file-actions">
@@ -1724,7 +1833,7 @@ export default function DinnerApp() {
 
               <div className="sync-section">
                 <div className="sync-title">
-                  <span>03</span>
+                  <span>04</span>
                   <div><strong>把应用给家人</strong><small>分享的只是程序，不含你的数据</small></div>
                 </div>
                 {isNativeApp ? (

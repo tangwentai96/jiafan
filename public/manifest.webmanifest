@@ -1,10 +1,10 @@
 {
   "name": "咱家开饭｜家庭点餐与菜谱",
   "short_name": "咱家开饭",
-  "description": "不登录、不上传家庭数据，面对面扫码点餐，记录家里的拿手菜。",
+  "description": "记录家里的拿手菜，支持 Google Sheet 家庭实时点餐和离线备份。",
   "lang": "zh-CN",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#fffdf7",
@@ -12,17 +12,16 @@
   "categories": ["food", "lifestyle", "utilities"],
   "icons": [
     {
-      "src": "/icon-192.png",
+      "src": "./icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/icon-512.png",
+      "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
     }
   ]
 }
-

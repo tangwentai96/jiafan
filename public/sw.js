@@ -1,5 +1,6 @@
-const CACHE_NAME = "jiafan-shell-v1";
-const CORE_ASSETS = ["/", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE_NAME = "jiafan-shell-v2";
+const BASE_URL = new URL("./", self.location.href).href;
+const CORE_ASSETS = [BASE_URL, new URL("manifest.webmanifest", BASE_URL).href, new URL("icon-192.png", BASE_URL).href, new URL("icon-512.png", BASE_URL).href];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)));
@@ -25,10 +26,10 @@ self.addEventListener("fetch", (event) => {
       fetch(event.request)
         .then((response) => {
           const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put("/", copy));
+          caches.open(CACHE_NAME).then((cache) => cache.put(BASE_URL, copy));
           return response;
         })
-        .catch(() => caches.match("/")),
+        .catch(() => caches.match(BASE_URL)),
     );
     return;
   }
@@ -47,4 +48,3 @@ self.addEventListener("fetch", (event) => {
     ),
   );
 });
-

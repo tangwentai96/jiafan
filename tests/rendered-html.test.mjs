@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { access, readFile } from "node:fs/promises";
 import test from "node:test";
 
-const root = new URL("../", import.meta.url);
-
 async function render() {
   const workerUrl = new URL("../dist/server/index.js", import.meta.url);
   workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
@@ -33,7 +31,7 @@ test("server renders the finished family dining app metadata", async () => {
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape|react-loading-skeleton/i);
 });
 
-test("ships an installable offline shell and local-only configuration", async () => {
+test("ships an installable offline shell with optional user-owned cloud sync", async () => {
   const [manifest, serviceWorker, hosting, packageJson] = await Promise.all([
     readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8"),
     readFile(new URL("../public/sw.js", import.meta.url), "utf8"),
@@ -44,8 +42,11 @@ test("ships an installable offline shell and local-only configuration", async ()
   const parsedManifest = JSON.parse(manifest);
   assert.equal(parsedManifest.display, "standalone");
   assert.equal(parsedManifest.short_name, "咱家开饭");
+  assert.equal(parsedManifest.start_url, "./");
+  assert.equal(parsedManifest.scope, "./");
   assert.equal(parsedManifest.icons.length, 2);
-  assert.match(serviceWorker, /jiafan-shell-v1/);
+  assert.match(serviceWorker, /jiafan-shell-v\d+/);
+  assert.match(serviceWorker, /BASE_URL/);
   const hostingConfig = JSON.parse(hosting);
   assert.equal(hostingConfig.d1, null);
   assert.equal(hostingConfig.r2, null);
@@ -59,7 +60,11 @@ test("ships an installable offline shell and local-only configuration", async ()
 });
 
 test("keeps the promised offline data and QR workflows in the product", async () => {
-  const source = await readFile(new URL("../app/DinnerApp.tsx", import.meta.url), "utf8");
+  const [source, cloudSource, appsScript] = await Promise.all([
+    readFile(new URL("../app/DinnerApp.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../app/cloud-sync.ts", import.meta.url), "utf8"),
+    readFile(new URL("../google-apps-script/Code.gs", import.meta.url), "utf8"),
+  ]);
   for (const copy of [
     "生成我的点菜单二维码",
     "扫码收单",
@@ -74,4 +79,7 @@ test("keeps the promised offline data and QR workflows in the product", async ()
   assert.match(source, /jiafan-order/);
   assert.match(source, /jiafan-final/);
   assert.match(source, /jiafan-dish/);
+  assert.match(source, /Google Sheet 家庭同步/);
+  assert.match(cloudSource, /syncWithCloud/);
+  assert.match(appsScript, /movePhotosToDrive_/);
 });
