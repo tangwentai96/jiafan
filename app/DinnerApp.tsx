@@ -395,14 +395,18 @@ export default function DinnerApp() {
     stateRef.current = state;
   }, [state]);
 
-  const runCloudSync = useCallback(async (config = cloudConfig, silent = false) => {
+  const runCloudSync = useCallback(async (
+    config = cloudConfig,
+    silent = false,
+    claimCollector = false,
+  ) => {
     if (!config.enabled || cloudSyncingRef.current) return;
     cloudSyncingRef.current = true;
     setCloudStatus("syncing");
     setCloudMessage("正在同步菜库和点餐…");
     try {
       const requestState = stateRef.current;
-      const result = await syncWithCloud(config, requestState);
+      const result = await syncWithCloud(config, requestState, { claimCollector });
       const localChangedWhileSyncing =
         stateRef.current.revision !== requestState.revision ||
         stateRef.current.updatedAt !== requestState.updatedAt;
@@ -417,6 +421,8 @@ export default function DinnerApp() {
       setCloudMessage(
         localChangedWhileSyncing
           ? "本机有新修改，将在下一轮继续同步"
+          : claimCollector
+            ? `本机已成为主手机 · 云端版本 ${result.revision}`
           : result.created
           ? "家庭云空间已创建，本机数据已经上传"
           : `已同步 · 云端版本 ${result.revision}${result.uploadedPhotos ? ` · 上传 ${result.uploadedPhotos} 张照片` : ""}`,
@@ -425,6 +431,8 @@ export default function DinnerApp() {
         setToast(
           localChangedWhileSyncing
             ? "修改已保留，正在继续同步"
+            : claimCollector
+              ? "这部手机已经成为主手机"
             : result.created
               ? "Google Sheet 云同步已启用"
               : "云端数据已同步",
@@ -459,6 +467,12 @@ export default function DinnerApp() {
     setCloudConfig(nextConfig);
     setCloudStatus("off");
     setCloudMessage("已停止云同步，本机数据仍然保留");
+  };
+
+  const claimCloudCollector = () => {
+    if (cloudStatus === "syncing") return;
+    if (!window.confirm("将这部手机设为主手机？接管后，本机可以汇总点餐并确认最终菜单。")) return;
+    void runCloudSync(cloudConfig, false, true);
   };
 
   useEffect(() => {
@@ -1796,6 +1810,11 @@ export default function DinnerApp() {
                   )}
                   <div className="cloud-actions">
                     <button className="primary-button" onClick={connectCloud}>{cloudConfig.enabled ? "立即同步" : "连接并迁移本机数据"}</button>
+                    {cloudConfig.enabled && !isCollector && (
+                      <button className="secondary-button" disabled={cloudStatus === "syncing"} onClick={claimCloudCollector}>
+                        将本机设为主手机
+                      </button>
+                    )}
                     {cloudConfig.enabled && <button className="ghost-button" onClick={disconnectCloud}>暂停同步</button>}
                   </div>
                   <p>首次连接会把本机现有菜库和照片迁移到云端；其他手机填写同样三项即可加入。</p>

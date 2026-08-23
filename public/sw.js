@@ -1,4 +1,4 @@
-const CACHE_NAME = "jiafan-shell-v4";
+const CACHE_NAME = "jiafan-shell-v5";
 const BASE_URL = new URL("./", self.location.href).href;
 const CORE_ASSETS = [BASE_URL, new URL("manifest.webmanifest", BASE_URL).href, new URL("icon-192.png", BASE_URL).href, new URL("icon-512.png", BASE_URL).href];
 
