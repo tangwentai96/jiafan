@@ -401,19 +401,35 @@ export default function DinnerApp() {
     setCloudStatus("syncing");
     setCloudMessage("正在同步菜库和点餐…");
     try {
-      const result = await syncWithCloud(config, stateRef.current);
-      const nextState = applyCloudState(stateRef.current, result.state);
-      if (JSON.stringify(nextState) !== JSON.stringify(stateRef.current)) {
-        stateRef.current = nextState;
-        setState(nextState);
+      const requestState = stateRef.current;
+      const result = await syncWithCloud(config, requestState);
+      const localChangedWhileSyncing =
+        stateRef.current.revision !== requestState.revision ||
+        stateRef.current.updatedAt !== requestState.updatedAt;
+      if (!localChangedWhileSyncing) {
+        const nextState = applyCloudState(stateRef.current, result.state);
+        if (JSON.stringify(nextState) !== JSON.stringify(stateRef.current)) {
+          stateRef.current = nextState;
+          setState(nextState);
+        }
       }
       setCloudStatus("ok");
       setCloudMessage(
-        result.created
+        localChangedWhileSyncing
+          ? "本机有新修改，将在下一轮继续同步"
+          : result.created
           ? "家庭云空间已创建，本机数据已经上传"
           : `已同步 · 云端版本 ${result.revision}${result.uploadedPhotos ? ` · 上传 ${result.uploadedPhotos} 张照片` : ""}`,
       );
-      if (!silent) setToast(result.created ? "Google Sheet 云同步已启用" : "云端数据已同步");
+      if (!silent) {
+        setToast(
+          localChangedWhileSyncing
+            ? "修改已保留，正在继续同步"
+            : result.created
+              ? "Google Sheet 云同步已启用"
+              : "云端数据已同步",
+        );
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "同步失败，请稍后重试";
       setCloudStatus("error");
@@ -491,7 +507,11 @@ export default function DinnerApp() {
   }, [dishes]);
 
   const updateState = useCallback((recipe: (current: AppState) => AppState) => {
-    setState((current) => recipe(current));
+    setState((current) => {
+      const nextState = recipe(current);
+      stateRef.current = nextState;
+      return nextState;
+    });
   }, []);
 
   const toggleDish = useCallback(
