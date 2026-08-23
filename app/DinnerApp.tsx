@@ -395,17 +395,13 @@ export default function DinnerApp() {
     stateRef.current = state;
   }, [state]);
 
-  const runCloudSync = useCallback(async (
-    config = cloudConfig,
-    silent = false,
-    claimCollector = false,
-  ) => {
+  const runCloudSync = useCallback(async (config = cloudConfig, silent = false) => {
     if (!config.enabled || cloudSyncingRef.current) return;
     cloudSyncingRef.current = true;
     setCloudStatus("syncing");
     setCloudMessage("正在同步菜库和点餐…");
     try {
-      const result = await syncWithCloud(config, stateRef.current, { claimCollector });
+      const result = await syncWithCloud(config, stateRef.current);
       const nextState = applyCloudState(stateRef.current, result.state);
       if (JSON.stringify(nextState) !== JSON.stringify(stateRef.current)) {
         stateRef.current = nextState;
@@ -447,21 +443,6 @@ export default function DinnerApp() {
     setCloudConfig(nextConfig);
     setCloudStatus("off");
     setCloudMessage("已停止云同步，本机数据仍然保留");
-  };
-
-  const claimCloudCollector = () => {
-    if (!window.confirm("将这部手机设为主手机？接管后，本机可以汇总点餐并确认最终菜单。")) return;
-    const current = stateRef.current;
-    const nextState = bumpState(current, {
-      currentRound: {
-        ...current.currentRound,
-        collectorDeviceId: current.deviceId,
-        updatedAt: new Date().toISOString(),
-      },
-    });
-    stateRef.current = nextState;
-    setState(nextState);
-    void runCloudSync(cloudConfig, false, true);
   };
 
   useEffect(() => {
@@ -1122,18 +1103,19 @@ export default function DinnerApp() {
   const applyImport = async (mode: "merge" | "replace") => {
     if (!pendingImport) return;
     await savePreviousState(state);
-    if (mode === "merge") {
-      setState(pendingImport.merged);
-    } else {
-      setState({
+    const nextState = mode === "merge"
+      ? pendingImport.merged
+      : {
         ...cloneState(pendingImport.incoming),
         deviceId: state.deviceId,
         memberName: state.memberName,
         revision: pendingImport.incoming.revision + 1,
         updatedAt: new Date().toISOString(),
-      });
-    }
+      };
+    stateRef.current = nextState;
+    setState(nextState);
     setPendingImport(null);
+    setView("library");
     setToast(mode === "merge" ? "菜库已经合并" : "菜库已经完整替换");
   };
 
@@ -1794,11 +1776,6 @@ export default function DinnerApp() {
                   )}
                   <div className="cloud-actions">
                     <button className="primary-button" onClick={connectCloud}>{cloudConfig.enabled ? "立即同步" : "连接并迁移本机数据"}</button>
-                    {cloudConfig.enabled && !isCollector && (
-                      <button className="secondary-button" disabled={cloudStatus === "syncing"} onClick={claimCloudCollector}>
-                        将本机设为主手机
-                      </button>
-                    )}
                     {cloudConfig.enabled && <button className="ghost-button" onClick={disconnectCloud}>暂停同步</button>}
                   </div>
                   <p>首次连接会把本机现有菜库和照片迁移到云端；其他手机填写同样三项即可加入。</p>

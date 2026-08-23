@@ -57,7 +57,7 @@ function sync_(body) {
       };
     }
     const merged = storedRecord
-      ? mergeState_(storedRecord.state, photoResult.state, body.claimCollector === true)
+      ? mergeState_(storedRecord.state, photoResult.state)
       : firstState_(photoResult.state);
     const revision = storedRecord ? storedRecord.revision + 1 : 1;
     merged.revision = Math.max(Number(merged.revision || 0), revision);
@@ -104,17 +104,12 @@ function firstState_(incoming) {
   return state;
 }
 
-function mergeState_(storedValue, incomingValue, claimCollector) {
+function mergeState_(storedValue, incomingValue) {
   const stored = clone_(storedValue);
   const incoming = clone_(incomingValue);
   const incomingDeviceId = incoming.deviceId;
   const collectorId = stored.currentRound && stored.currentRound.collectorDeviceId;
-  const incomingIsCollector = claimCollector || !collectorId || collectorId === incomingDeviceId;
-
-  if (claimCollector && incoming.currentRound) {
-    incoming.currentRound.collectorDeviceId = incomingDeviceId;
-    incoming.currentRound.updatedAt = new Date().toISOString();
-  }
+  const incomingIsCollector = !collectorId || collectorId === incomingDeviceId;
 
   const dishes = {};
   (stored.dishes || []).forEach(function (dish) { dishes[dish.id] = dish; });
@@ -138,9 +133,7 @@ function mergeState_(storedValue, incomingValue, claimCollector) {
     currentRound.submissions = Object.keys(submissions).map(function (id) { return submissions[id]; });
   }
   currentRound.localDishIds = [];
-  currentRound.collectorDeviceId = claimCollector
-    ? incomingDeviceId
-    : (currentRound.collectorDeviceId || collectorId || incomingDeviceId);
+  currentRound.collectorDeviceId = currentRound.collectorDeviceId || collectorId || incomingDeviceId;
 
   const incomingNewer = String(incoming.updatedAt || '') >= String(stored.updatedAt || '');
   const state = {
