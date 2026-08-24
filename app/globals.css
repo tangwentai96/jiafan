@@ -191,6 +191,52 @@ textarea:focus-visible {
   width: 10px;
 }
 
+.wechat-browser-notice {
+  align-items: center;
+  background: #eef8ef;
+  border-bottom: 1px solid rgba(54, 118, 67, 0.12);
+  color: #31583a;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 12px clamp(20px, 4vw, 44px);
+}
+
+.wechat-browser-icon {
+  align-items: center;
+  background: #54a963;
+  border-radius: 12px;
+  color: white;
+  display: flex;
+  font-size: 13px;
+  font-weight: 800;
+  height: 34px;
+  justify-content: center;
+  width: 34px;
+}
+
+.wechat-browser-notice strong,
+.wechat-browser-notice p,
+.wechat-browser-notice small {
+  display: block;
+}
+
+.wechat-browser-notice strong { font-size: 13px; }
+.wechat-browser-notice p { font-size: 11px; line-height: 1.5; margin: 2px 0 0; }
+.wechat-browser-notice small { color: #66806b; font-size: 10px; line-height: 1.45; margin-top: 3px; }
+
+.wechat-browser-notice button {
+  background: white;
+  border: 1px solid rgba(54, 118, 67, 0.2);
+  border-radius: 999px;
+  color: #376843;
+  font-size: 11px;
+  font-weight: 800;
+  min-height: 36px;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+
 .view-wrap {
   padding: 0 clamp(20px, 4vw, 44px);
 }
@@ -1276,6 +1322,7 @@ textarea:focus-visible {
   .desktop-glow { display: none; }
   .phone-app { box-shadow: none; }
   .topbar { padding: 14px 18px; }
+  .wechat-browser-notice { padding: 11px 18px; }
   .view-wrap { padding: 0 18px; }
   .view-panel { padding-top: 22px; }
   .hero-card { min-height: 254px; padding: 25px 22px; }
@@ -1299,6 +1346,8 @@ textarea:focus-visible {
   .brand strong { font-size: 19px; }
   .brand-mark { height: 38px; width: 38px; }
   .local-pill { font-size: 10px; padding: 8px 10px; }
+  .wechat-browser-notice { align-items: start; grid-template-columns: auto minmax(0, 1fr); }
+  .wechat-browser-notice button { grid-column: 2; justify-self: start; }
   .hero-copy { width: 84%; }
   .hero-copy h1 { font-size: 34px; }
   .hero-dish { opacity: 0.84; right: -60px; }

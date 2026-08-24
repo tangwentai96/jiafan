@@ -59,10 +59,11 @@ test("ships an installable offline shell with optional user-owned cloud sync", a
   ]);
 });
 
-test("keeps the promised offline data and QR workflows in the product", async () => {
-  const [source, cloudSource, appsScript] = await Promise.all([
+test("keeps the promised offline data, QR, and mobile browser workflows in the product", async () => {
+  const [source, cloudSource, browserCompatSource, appsScript] = await Promise.all([
     readFile(new URL("../app/DinnerApp.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/cloud-sync.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/browser-compat.ts", import.meta.url), "utf8"),
     readFile(new URL("../google-apps-script/Code.gs", import.meta.url), "utf8"),
   ]);
   for (const copy of [
@@ -83,8 +84,13 @@ test("keeps the promised offline data and QR workflows in the product", async ()
   assert.match(source, /提交点菜单/);
   assert.match(source, /全桌已经点了什么/);
   assert.match(source, /分享点餐链接/);
+  assert.match(source, /正在微信里打开/);
+  assert.match(source, /在浏览器打开/);
   assert.match(cloudSource, /syncWithCloud/);
   assert.match(cloudSource, /createRoleInviteLink/);
+  assert.match(cloudSource, /createCurrentRoleInviteLink/);
+  assert.match(browserCompatSource, /MicroMessenger/);
+  assert.match(browserCompatSource, /execCommand\("copy"\)/);
   assert.match(appsScript, /mergeDishes_/);
   assert.match(appsScript, /mergeSubmissions_/);
   assert.match(appsScript, /movePhotosToDrive_/);

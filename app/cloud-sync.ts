@@ -1,4 +1,5 @@
 import type { AppState } from "./data";
+import { isWechatBrowser } from "./browser-compat";
 
 const CONFIG_KEY = "jiafan-google-sync-v1";
 const INVITE_HASH_KEY = "join";
@@ -73,7 +74,12 @@ export function loadCloudConfig(): CloudConfig {
             pullOnly: true,
           };
           localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
-          window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+          // Keep the invitation token in WeChat so “Open in browser” carries
+          // the same role into Chrome/the system browser. Normal browsers can
+          // remove it after saving the role locally.
+          if (!isWechatBrowser()) {
+            window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+          }
           return config;
         }
       } catch {
@@ -134,6 +140,22 @@ export async function createRoleInviteLink(config: CloudConfig, role: "family" |
     i: config.familyId.trim().toUpperCase(),
     k: accessKey,
     r: role,
+  })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.hash = `${INVITE_HASH_KEY}=${payload}`;
+  return url.toString();
+}
+
+export function createCurrentRoleInviteLink(config: CloudConfig) {
+  if (config.role === "chef") {
+    throw new Error("厨师权限不能通过链接转移");
+  }
+  const payload = btoa(JSON.stringify({
+    s: config.scriptUrl.trim(),
+    i: config.familyId.trim().toUpperCase(),
+    k: config.familyKey.trim(),
+    r: config.role,
   })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   const url = new URL(window.location.href);
   url.search = "";

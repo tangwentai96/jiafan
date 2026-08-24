@@ -33,6 +33,7 @@ import {
 } from "./local-store";
 import {
   applyCloudState,
+  createCurrentRoleInviteLink,
   createFamilyId,
   createFamilyKey,
   createRoleInviteLink,
@@ -42,6 +43,7 @@ import {
   type CloudConfig,
   type CloudRole,
 } from "./cloud-sync";
+import { copyTextForMobile, isWechatBrowser } from "./browser-compat";
 
 type ViewName = "home" | "library" | "menu" | "archive" | "sync";
 
@@ -308,6 +310,7 @@ export default function DinnerApp() {
   const [cloudStatus, setCloudStatus] = useState<"off" | "syncing" | "ok" | "error">("off");
   const [cloudMessage, setCloudMessage] = useState("尚未连接 Google Sheet");
   const [deferredInstall, setDeferredInstall] = useState<Event | null>(null);
+  const [wechatBrowser] = useState(() => isWechatBrowser());
   const videoRef = useRef<HTMLVideoElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
   const qrImageInputRef = useRef<HTMLInputElement>(null);
@@ -496,11 +499,25 @@ export default function DinnerApp() {
         });
         setToast(isFamily ? "家人编辑链接已经准备好" : "点餐链接已经准备好");
       } else {
-        await navigator.clipboard.writeText(url);
+        await copyTextForMobile(url);
         setToast(isFamily ? "家人编辑链接已复制" : "点餐链接已复制");
       }
     } catch (error) {
       if ((error as Error).name !== "AbortError") setToast("邀请链接分享失败，请再试一次");
+    }
+  };
+
+  const copyWechatHandoffLink = async () => {
+    try {
+      if (!cloudConfig.enabled || cloudRole === "chef") {
+        await copyTextForMobile(window.location.href);
+        setToast(cloudRole === "chef" ? "已复制网址；厨师需在新浏览器重新连接同步" : "网页地址已复制");
+        return;
+      }
+      await copyTextForMobile(createCurrentRoleInviteLink(cloudConfig));
+      setToast(`${roleLabel}身份链接已复制`);
+    } catch {
+      setToast("复制失败，请使用微信右上角“在浏览器打开”");
     }
   };
 
@@ -1439,6 +1456,24 @@ export default function DinnerApp() {
             {cloudConfig.enabled ? cloudStatus === "syncing" ? "同步中" : cloudStatus === "error" ? "同步待重试" : `云同步 · ${roleLabel}` : "本机保存"}
           </button>
         </header>
+
+        {wechatBrowser && (
+          <aside className="wechat-browser-notice" aria-label="微信浏览器使用提示">
+            <span className="wechat-browser-icon" aria-hidden="true">微</span>
+            <div>
+              <strong>正在微信里打开</strong>
+              <p>
+                可以直接点菜；想长期使用，请点右上角“…”→“在浏览器打开”，身份会一起带过去。
+              </p>
+              {cloudConfig.enabled && cloudRole === "chef" && (
+                <small>厨师权限不会放进分享链接；换浏览器时需要重新连接一次家庭同步。</small>
+              )}
+            </div>
+            <button type="button" onClick={() => void copyWechatHandoffLink()}>
+              复制链接
+            </button>
+          </aside>
+        )}
 
         <div className="view-wrap">
           {view === "home" && (
