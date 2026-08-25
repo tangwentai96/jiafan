@@ -489,13 +489,15 @@ export default function DinnerApp() {
     try {
       const url = await createRoleInviteLink(cloudConfig, role);
       const isFamily = role === "family";
+      const inviteTitle = isFamily ? "🏠 邀请你加入咱家菜库" : "🥢 来咱家点菜啦";
+      const inviteText = isFamily
+        ? "点开即可点菜，还可以新增和编辑家里的菜谱。"
+        : "点开即可看菜单、查看大家点了什么并直接下单。";
       if (!isWechatBrowser() && navigator.share) {
         try {
           await navigator.share({
-            title: isFamily ? "加入咱家菜库" : "来咱家点菜",
-            text: isFamily
-              ? "点开链接即可作为家人加入，可以点菜和编辑菜谱。"
-              : "点开链接即可看菜单、查看大家点了什么并直接下单。",
+            title: inviteTitle,
+            text: inviteText,
             url,
           });
           setToast(isFamily ? "家人编辑邀请已分享" : "点餐邀请已分享");
@@ -506,7 +508,7 @@ export default function DinnerApp() {
           // Copying is the reliable fallback for pasting into WeChat.
         }
       }
-      await copyTextForMobile(url);
+      await copyTextForMobile(`${inviteTitle}\n${inviteText}\n${url}`);
       setToast(isFamily ? "家人邀请已复制，请粘贴到微信发送" : "点餐链接已复制，请粘贴到微信发送");
     } catch (error) {
       if ((error as Error).name !== "AbortError") setToast("复制失败，请使用下方邀请二维码");
