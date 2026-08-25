@@ -16,6 +16,9 @@ export type CloudConfig = {
   enabled: boolean;
   role: CloudRole;
   pullOnly?: boolean;
+  lastSyncedAt?: string;
+  lastSyncedRevision?: number;
+  lastSyncedUpdatedAt?: string;
 };
 
 export type CloudSyncResult = {
@@ -95,6 +98,16 @@ function setInviteHash(url: URL, config: CloudConfig, accessKey: string, role: "
 export function loadCloudConfig(): CloudConfig {
   const fallback = fallbackConfig();
   try {
+    const savedRaw = localStorage.getItem(CONFIG_KEY);
+    const savedParsed = savedRaw ? JSON.parse(savedRaw) as Partial<CloudConfig> : null;
+    const savedConfig: CloudConfig | null = savedParsed
+      ? {
+        ...fallback,
+        ...savedParsed,
+        // Configurations created before roles existed contain the chef key.
+        role: savedParsed.role || "chef",
+      }
+      : null;
     const invited = inviteFromHash();
     if (invited) {
       try {
@@ -106,13 +119,25 @@ export function loadCloudConfig(): CloudConfig {
           /^https:\/\/script\.google\.com\/macros\/s\//i.test(scriptUrl) &&
           familyId.length > 0 && familyKey.length >= 8
         ) {
+          const normalizedScriptUrl = scriptUrl.trim().replace(/\/$/, "");
+          const normalizedFamilyId = familyId.toUpperCase();
+          const reusingCachedFamily = Boolean(
+            savedConfig?.lastSyncedAt &&
+            savedConfig.scriptUrl.trim().replace(/\/$/, "") === normalizedScriptUrl &&
+            savedConfig.familyId.trim().toUpperCase() === normalizedFamilyId &&
+            savedConfig.familyKey === familyKey &&
+            savedConfig.role === role,
+          );
           const config: CloudConfig = {
-            scriptUrl,
-            familyId: familyId.toUpperCase(),
+            scriptUrl: normalizedScriptUrl,
+            familyId: normalizedFamilyId,
             familyKey,
             enabled: true,
             role,
-            pullOnly: true,
+            pullOnly: !reusingCachedFamily,
+            lastSyncedAt: reusingCachedFamily ? savedConfig?.lastSyncedAt : undefined,
+            lastSyncedRevision: reusingCachedFamily ? savedConfig?.lastSyncedRevision : undefined,
+            lastSyncedUpdatedAt: reusingCachedFamily ? savedConfig?.lastSyncedUpdatedAt : undefined,
           };
           localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
           // Keep the invitation token in WeChat so “Open in browser” carries
@@ -127,15 +152,7 @@ export function loadCloudConfig(): CloudConfig {
         // A damaged invitation must not overwrite a valid device configuration.
       }
     }
-    const saved = localStorage.getItem(CONFIG_KEY);
-    if (!saved) return fallback;
-    const parsed = JSON.parse(saved) as Partial<CloudConfig>;
-    return {
-      ...fallback,
-      ...parsed,
-      // Configurations created before roles existed contain the chef key.
-      role: parsed.role || "chef",
-    };
+    return savedConfig || fallback;
   } catch {
     return fallback;
   }

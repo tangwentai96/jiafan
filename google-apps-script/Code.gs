@@ -3,20 +3,36 @@ const DISH_SHEET = '菜库索引';
 const ARCHIVE_SHEET = '菜单归档';
 const PHOTO_FOLDER = '咱家开饭-菜品照片';
 const CHUNK_SIZE = 45000;
+const SCHEMA_VERSION = '3';
 
 function setup() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
+  setupSheets_(book);
+  PropertiesService.getScriptProperties().setProperty('JIAFAN_SCHEMA_VERSION', SCHEMA_VERSION);
+  return '初始化完成，可以部署为网页应用。';
+}
+
+function setupSheets_(book) {
   ensureSheet_(book, STATE_SHEET, [
     '家庭码', '云端版本', '更新时间', '厨师密钥摘要', '分块序号', '数据分块',
     '家人密钥摘要', '点餐密钥摘要',
   ]);
   ensureSheet_(book, DISH_SHEET, ['家庭码', '菜品编号', '菜名', '分类', '用时', '难度', '标签', '照片链接', '更新时间', '已删除']);
   ensureSheet_(book, ARCHIVE_SHEET, ['家庭码', '菜单编号', '日期', '标题', '状态', '菜品', '备注', '更新时间']);
-  return '初始化完成，可以部署为网页应用。';
+}
+
+function ensureSetup_(book) {
+  const properties = PropertiesService.getScriptProperties();
+  if (properties.getProperty('JIAFAN_SCHEMA_VERSION') === SCHEMA_VERSION) return;
+  const ready = book.getSheetByName(STATE_SHEET) &&
+    book.getSheetByName(DISH_SHEET) &&
+    book.getSheetByName(ARCHIVE_SHEET);
+  if (!ready) setupSheets_(book);
+  properties.setProperty('JIAFAN_SCHEMA_VERSION', SCHEMA_VERSION);
 }
 
 function doGet() {
-  return json_({ ok: true, service: '咱家开饭 Google Sheet 同步服务', version: 2 });
+  return json_({ ok: true, service: '咱家开饭 Google Sheet 同步服务', version: 3 });
 }
 
 function doPost(event) {
@@ -44,7 +60,7 @@ function sync_(body) {
   lock.waitLock(30000);
   try {
     const book = SpreadsheetApp.getActiveSpreadsheet();
-    setup();
+    ensureSetup_(book);
     const storedRecord = readFamily_(book, familyId);
     const created = !storedRecord;
     let access;

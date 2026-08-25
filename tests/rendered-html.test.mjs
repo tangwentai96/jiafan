@@ -95,9 +95,13 @@ test("keeps the promised offline data, QR, and mobile browser workflows in the p
   assert.match(cloudSource, /FAMILY_INVITE_HASH_KEY = "f"/);
   assert.match(cloudSource, /GUEST_INVITE_HASH_KEY = "o"/);
   assert.match(cloudSource, /legacyToken/);
+  assert.match(cloudSource, /reusingCachedFamily/);
+  assert.match(cloudSource, /lastSyncedRevision/);
   assert.match(browserCompatSource, /MicroMessenger/);
   assert.match(browserCompatSource, /execCommand\("copy"\)/);
   assert.match(appsScript, /mergeDishes_/);
   assert.match(appsScript, /mergeSubmissions_/);
   assert.match(appsScript, /movePhotosToDrive_/);
+  assert.match(appsScript, /SCHEMA_VERSION = '3'/);
+  assert.match(appsScript, /ensureSetup_/);
 });

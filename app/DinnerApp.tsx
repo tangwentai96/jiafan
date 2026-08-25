@@ -226,14 +226,22 @@ function compressPhoto(file: File): Promise<string> {
 }
 
 function DishVisual({ dish, compact = false }: { dish: Dish; compact?: boolean }) {
+  const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
+  const showPhoto = Boolean(dish.photo) && failedPhoto !== dish.photo;
   return (
     <div
       className={`dish-visual ${compact ? "dish-visual--compact" : ""}`}
       style={{ "--dish-accent": dish.accent } as React.CSSProperties}
     >
-      {dish.photo ? (
+      {showPhoto ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={dish.photo} alt={`${dish.name}成品`} />
+        <img
+          src={dish.photo}
+          alt={`${dish.name}成品`}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedPhoto(dish.photo || null)}
+        />
       ) : (
         <>
           <span className="dish-orbit" aria-hidden="true" />
@@ -316,6 +324,11 @@ export default function DinnerApp() {
   const qrImageInputRef = useRef<HTMLInputElement>(null);
   const cloudSyncingRef = useRef(false);
   const stateRef = useRef(state);
+  const lastSyncedStateRef = useRef<{ revision: number; updatedAt: string } | null>(
+    typeof cloudConfig.lastSyncedRevision === "number" && cloudConfig.lastSyncedUpdatedAt
+      ? { revision: cloudConfig.lastSyncedRevision, updatedAt: cloudConfig.lastSyncedUpdatedAt }
+      : null,
+  );
 
   const dishes = useMemo(() => activeDishes(state), [state]);
   const selectedDish = useMemo(
@@ -424,14 +437,31 @@ export default function DinnerApp() {
       const localChangedWhileSyncing =
         stateRef.current.revision !== requestState.revision ||
         stateRef.current.updatedAt !== requestState.updatedAt;
+      let synchronizedState = stateRef.current;
       if (!localChangedWhileSyncing) {
         const nextState = applyCloudState(stateRef.current, result.state);
+        synchronizedState = nextState;
         if (JSON.stringify(nextState) !== JSON.stringify(stateRef.current)) {
           stateRef.current = nextState;
           setState(nextState);
         }
       }
-      const nextConfig = { ...config, role: result.role, pullOnly: false };
+      const syncMarker = localChangedWhileSyncing
+        ? null
+        : { revision: synchronizedState.revision, updatedAt: synchronizedState.updatedAt };
+      if (syncMarker) lastSyncedStateRef.current = syncMarker;
+      const markerChanged = Boolean(syncMarker) && (
+        config.lastSyncedRevision !== syncMarker?.revision ||
+        config.lastSyncedUpdatedAt !== syncMarker?.updatedAt
+      );
+      const nextConfig = {
+        ...config,
+        role: result.role,
+        pullOnly: false,
+        lastSyncedAt: markerChanged || !config.lastSyncedAt ? new Date().toISOString() : config.lastSyncedAt,
+        lastSyncedRevision: syncMarker?.revision ?? config.lastSyncedRevision,
+        lastSyncedUpdatedAt: syncMarker?.updatedAt ?? config.lastSyncedUpdatedAt,
+      };
       if (JSON.stringify(nextConfig) !== JSON.stringify(config)) {
         saveCloudConfig(nextConfig);
         setCloudConfig(nextConfig);
@@ -466,6 +496,9 @@ export default function DinnerApp() {
   }, [cloudConfig]);
 
   const syncBeforeInvite = async () => {
+    const current = stateRef.current;
+    const marker = lastSyncedStateRef.current;
+    if (marker?.revision === current.revision && marker.updatedAt === current.updatedAt) return true;
     setToast("正在同步最新菜库…");
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let waited = 0;
@@ -489,6 +522,10 @@ export default function DinnerApp() {
   };
 
   const connectCloud = () => {
+    if (cloudConfig.enabled) {
+      void runCloudSync(cloudConfig);
+      return;
+    }
     const nextConfig = {
       ...cloudConfig,
       familyId: cloudConfig.familyId.trim().toUpperCase(),
@@ -497,7 +534,11 @@ export default function DinnerApp() {
       enabled: true,
       role: "chef" as const,
       pullOnly: false,
+      lastSyncedAt: undefined,
+      lastSyncedRevision: undefined,
+      lastSyncedUpdatedAt: undefined,
     };
+    lastSyncedStateRef.current = null;
     saveCloudConfig(nextConfig);
     setCloudConfig(nextConfig);
     void runCloudSync(nextConfig);
@@ -574,13 +615,31 @@ export default function DinnerApp() {
 
   useEffect(() => {
     if (!ready || !cloudConfig.enabled) return;
-    const first = window.setTimeout(() => void runCloudSync(cloudConfig, true), 800);
-    const interval = window.setInterval(() => void runCloudSync(cloudConfig, true), 5000);
+    const syncNow = () => {
+      if (!document.hidden) void runCloudSync(cloudConfig, true);
+    };
+    const first = window.setTimeout(syncNow, 100);
+    const interval = window.setInterval(syncNow, 3000);
+    const handleVisibility = () => {
+      if (!document.hidden) syncNow();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", syncNow);
     return () => {
       window.clearTimeout(first);
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", syncNow);
     };
   }, [cloudConfig, ready, runCloudSync]);
+
+  useEffect(() => {
+    if (!ready || !cloudConfig.enabled || cloudConfig.pullOnly) return;
+    const marker = lastSyncedStateRef.current;
+    if (marker?.revision === state.revision && marker.updatedAt === state.updatedAt) return;
+    const timer = window.setTimeout(() => void runCloudSync(cloudConfig, true), 700);
+    return () => window.clearTimeout(timer);
+  }, [cloudConfig, ready, runCloudSync, state.revision, state.updatedAt]);
 
   useEffect(() => {
     if (!toast) return;
