@@ -489,21 +489,27 @@ export default function DinnerApp() {
     try {
       const url = await createRoleInviteLink(cloudConfig, role);
       const isFamily = role === "family";
-      if (navigator.share) {
-        await navigator.share({
-          title: isFamily ? "加入咱家菜库" : "来咱家点菜",
-          text: isFamily
-            ? "点开链接即可作为家人加入，可以点菜和编辑菜谱。"
-            : "点开链接即可看菜单、查看大家点了什么并直接下单。",
-          url,
-        });
-        setToast(isFamily ? "家人编辑链接已经准备好" : "点餐链接已经准备好");
-      } else {
-        await copyTextForMobile(url);
-        setToast(isFamily ? "家人编辑链接已复制" : "点餐链接已复制");
+      if (!isWechatBrowser() && navigator.share) {
+        try {
+          await navigator.share({
+            title: isFamily ? "加入咱家菜库" : "来咱家点菜",
+            text: isFamily
+              ? "点开链接即可作为家人加入，可以点菜和编辑菜谱。"
+              : "点开链接即可看菜单、查看大家点了什么并直接下单。",
+            url,
+          });
+          setToast(isFamily ? "家人编辑邀请已分享" : "点餐邀请已分享");
+          return;
+        } catch (error) {
+          if ((error as Error).name === "AbortError") return;
+          // Some embedded/system browsers advertise Web Share but reject it.
+          // Copying is the reliable fallback for pasting into WeChat.
+        }
       }
+      await copyTextForMobile(url);
+      setToast(isFamily ? "家人邀请已复制，请粘贴到微信发送" : "点餐链接已复制，请粘贴到微信发送");
     } catch (error) {
-      if ((error as Error).name !== "AbortError") setToast("邀请链接分享失败，请再试一次");
+      if ((error as Error).name !== "AbortError") setToast("复制失败，请使用下方邀请二维码");
     }
   };
 

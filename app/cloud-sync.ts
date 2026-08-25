@@ -3,6 +3,9 @@ import { isWechatBrowser } from "./browser-compat";
 
 const CONFIG_KEY = "jiafan-google-sync-v1";
 const INVITE_HASH_KEY = "join";
+const FAMILY_INVITE_HASH_KEY = "f";
+const GUEST_INVITE_HASH_KEY = "o";
+const DEFAULT_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzwLm_edX2sTeLeweOF7kVfMgOpmZYzDWxaadDBwhfhofUltS_X67kbxfMpyBWATZs/exec";
 
 export type CloudRole = "chef" | "family" | "guest";
 
@@ -50,13 +53,51 @@ function decodeInvite(token: string): InvitePayload {
   return JSON.parse(atob(padded)) as InvitePayload;
 }
 
+function compactInviteFromHash(params: URLSearchParams): InvitePayload | null {
+  const familyToken = params.get(FAMILY_INVITE_HASH_KEY);
+  const guestToken = params.get(GUEST_INVITE_HASH_KEY);
+  const token = familyToken || guestToken;
+  if (!token) return null;
+  const separator = token.indexOf(".");
+  if (separator < 1) return null;
+  return {
+    s: DEFAULT_SCRIPT_URL,
+    i: token.slice(0, separator),
+    k: token.slice(separator + 1),
+    r: familyToken ? "family" : "guest",
+  };
+}
+
+function inviteFromHash() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const compact = compactInviteFromHash(params);
+  if (compact) return compact;
+  const legacyToken = params.get(INVITE_HASH_KEY);
+  return legacyToken ? decodeInvite(legacyToken) : null;
+}
+
+function setInviteHash(url: URL, config: CloudConfig, accessKey: string, role: "family" | "guest") {
+  const scriptUrl = config.scriptUrl.trim().replace(/\/$/, "");
+  const familyId = config.familyId.trim().toUpperCase();
+  if (scriptUrl === DEFAULT_SCRIPT_URL) {
+    url.hash = `${role === "family" ? FAMILY_INVITE_HASH_KEY : GUEST_INVITE_HASH_KEY}=${familyId}.${accessKey}`;
+    return;
+  }
+  const payload = btoa(JSON.stringify({
+    s: scriptUrl,
+    i: familyId,
+    k: accessKey,
+    r: role,
+  })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  url.hash = `${INVITE_HASH_KEY}=${payload}`;
+}
+
 export function loadCloudConfig(): CloudConfig {
   const fallback = fallbackConfig();
   try {
-    const inviteToken = new URLSearchParams(window.location.hash.slice(1)).get(INVITE_HASH_KEY);
-    if (inviteToken) {
+    const invited = inviteFromHash();
+    if (invited) {
       try {
-        const invited = decodeInvite(inviteToken);
         const scriptUrl = String(invited.s || "");
         const familyId = String(invited.i || "");
         const familyKey = String(invited.k || "");
@@ -135,15 +176,9 @@ export async function createRoleInviteLink(config: CloudConfig, role: "family" |
   } else if (config.role === "family") {
     accessKey = await deriveRoleKey(accessKey, "guest");
   }
-  const payload = btoa(JSON.stringify({
-    s: config.scriptUrl.trim(),
-    i: config.familyId.trim().toUpperCase(),
-    k: accessKey,
-    r: role,
-  })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   const url = new URL(window.location.href);
   url.search = "";
-  url.hash = `${INVITE_HASH_KEY}=${payload}`;
+  setInviteHash(url, config, accessKey, role);
   return url.toString();
 }
 
@@ -151,15 +186,9 @@ export function createCurrentRoleInviteLink(config: CloudConfig) {
   if (config.role === "chef") {
     throw new Error("厨师权限不能通过链接转移");
   }
-  const payload = btoa(JSON.stringify({
-    s: config.scriptUrl.trim(),
-    i: config.familyId.trim().toUpperCase(),
-    k: config.familyKey.trim(),
-    r: config.role,
-  })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   const url = new URL(window.location.href);
   url.search = "";
-  url.hash = `${INVITE_HASH_KEY}=${payload}`;
+  setInviteHash(url, config, config.familyKey.trim(), config.role);
   return url.toString();
 }
 

@@ -89,6 +89,9 @@ test("keeps the promised offline data, QR, and mobile browser workflows in the p
   assert.match(cloudSource, /syncWithCloud/);
   assert.match(cloudSource, /createRoleInviteLink/);
   assert.match(cloudSource, /createCurrentRoleInviteLink/);
+  assert.match(cloudSource, /FAMILY_INVITE_HASH_KEY = "f"/);
+  assert.match(cloudSource, /GUEST_INVITE_HASH_KEY = "o"/);
+  assert.match(cloudSource, /legacyToken/);
   assert.match(browserCompatSource, /MicroMessenger/);
   assert.match(browserCompatSource, /execCommand\("copy"\)/);
   assert.match(appsScript, /mergeDishes_/);
