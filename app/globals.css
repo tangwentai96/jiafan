@@ -1315,6 +1315,11 @@ textarea:focus-visible {
 
 .loading-bowl { align-items: center; animation: bowl-bob 1.1s ease-in-out infinite alternate; background: var(--tomato-soft); border-radius: 50%; display: flex; font-size: 45px; height: 90px; justify-content: center; width: 90px; }
 .app-loading p { color: var(--muted); font-size: 13px; }
+.cloud-join-loading { padding: 28px; text-align: center; }
+.cloud-join-loading h1 { font-family: STKaiti, KaiTi, serif; font-size: 24px; margin: 2px 0 0; }
+.cloud-join-loading p { line-height: 1.7; margin: 0; max-width: 360px; }
+.cloud-join-loading small { color: var(--muted); font-size: 11px; line-height: 1.6; max-width: 340px; }
+.cloud-join-loading .primary-button { margin-top: 8px; }
 @keyframes bowl-bob { to { transform: translateY(-7px) rotate(2deg); } }
 
 @media (max-width: 700px) {

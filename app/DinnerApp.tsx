@@ -413,7 +413,8 @@ export default function DinnerApp() {
   }, [state]);
 
   const runCloudSync = useCallback(async (config = cloudConfig, silent = false) => {
-    if (!config.enabled || cloudSyncingRef.current) return;
+    if (!config.enabled) return "failed" as const;
+    if (cloudSyncingRef.current) return "busy" as const;
     cloudSyncingRef.current = true;
     setCloudStatus("syncing");
     setCloudMessage("正在同步菜库和点餐…");
@@ -452,15 +453,40 @@ export default function DinnerApp() {
               : "云端数据已同步",
         );
       }
+      return localChangedWhileSyncing ? "retry" as const : "done" as const;
     } catch (error) {
       const message = error instanceof Error ? error.message : "同步失败，请稍后重试";
       setCloudStatus("error");
       setCloudMessage(message);
       if (!silent) setToast(message);
+      return "failed" as const;
     } finally {
       cloudSyncingRef.current = false;
     }
   }, [cloudConfig]);
+
+  const syncBeforeInvite = async () => {
+    setToast("正在同步最新菜库…");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let waited = 0;
+      while (cloudSyncingRef.current && waited < 120) {
+        await new Promise((resolve) => window.setTimeout(resolve, 100));
+        waited += 1;
+      }
+      if (cloudSyncingRef.current) {
+        setToast("菜库仍在同步，请稍后再点一次");
+        return false;
+      }
+      const result = await runCloudSync(cloudConfig, true);
+      if (result === "done") return true;
+      if (result === "failed") {
+        setToast("最新菜库还没同步成功，请检查网络后重试");
+        return false;
+      }
+    }
+    setToast("刚刚有新修改，请再点一次分享");
+    return false;
+  };
 
   const connectCloud = () => {
     const nextConfig = {
@@ -487,6 +513,7 @@ export default function DinnerApp() {
 
   const shareCloudInvite = async (role: "family" | "guest") => {
     try {
+      if (!await syncBeforeInvite()) return;
       const url = await createRoleInviteLink(cloudConfig, role);
       const isFamily = role === "family";
       const inviteTitle = isFamily ? "🏠 邀请你加入咱家菜库" : "🥢 来咱家点菜啦";
@@ -531,6 +558,7 @@ export default function DinnerApp() {
 
   const showCloudInviteQr = async (role: "family" | "guest") => {
     try {
+      if (!await syncBeforeInvite()) return;
       const url = await createRoleInviteLink(cloudConfig, role);
       const isFamily = role === "family";
       await showQr(
@@ -1440,6 +1468,29 @@ export default function DinnerApp() {
           <span>🍚</span>
         </div>
         <p>正在打开咱家菜库…</p>
+      </main>
+    );
+  }
+
+  if (cloudConfig.enabled && cloudConfig.pullOnly) {
+    const failed = cloudStatus === "error";
+    return (
+      <main className="app-loading cloud-join-loading">
+        <div className="loading-bowl" aria-hidden="true">
+          <span>{failed ? "📡" : "🍚"}</span>
+        </div>
+        <h1>{failed ? "还没连上家庭菜库" : "正在加载咱家菜库…"}</h1>
+        <p>
+          {failed
+            ? (wechatBrowser ? "微信没有连上同步服务，请点右上角“…”并选择“在浏览器打开”。" : cloudMessage)
+            : "正在获取家里的真实菜谱，请稍等几秒。"}
+        </p>
+        {failed && (
+          <button className="primary-button" type="button" onClick={() => void runCloudSync(cloudConfig)}>
+            重新加载菜库
+          </button>
+        )}
+        {failed && wechatBrowser && <small>转到系统浏览器后，家人或点餐者身份会一起带过去。</small>}
       </main>
     );
   }

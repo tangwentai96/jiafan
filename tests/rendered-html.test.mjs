@@ -86,6 +86,9 @@ test("keeps the promised offline data, QR, and mobile browser workflows in the p
   assert.match(source, /分享点餐链接/);
   assert.match(source, /正在微信里打开/);
   assert.match(source, /在浏览器打开/);
+  assert.match(source, /正在加载咱家菜库/);
+  assert.match(source, /还没连上家庭菜库/);
+  assert.match(source, /syncBeforeInvite/);
   assert.match(cloudSource, /syncWithCloud/);
   assert.match(cloudSource, /createRoleInviteLink/);
   assert.match(cloudSource, /createCurrentRoleInviteLink/);
